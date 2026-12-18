@@ -357,6 +357,85 @@ app.get('/api/v1/models/catalog', (_req, res) => {
   res.json({ ok: true, models: MODEL_CATALOG });
 });
 
+// Live Hugging Face Model Search (for Model Manager & external API)
+app.get('/api/v1/models/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const category = String(req.query.category || 'all').trim();
+  if (!q) return res.json({ ok: true, results: [] });
+  try {
+    const pipelineTag =
+      category === 'video' ? '&pipeline_tag=text-to-video' :
+      category === 'image' ? '&pipeline_tag=text-to-image' :
+      category === 'vlm' ? '&filter=gguf' : '';
+    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(q)}${pipelineTag}&sort=downloads&direction=-1&limit=12`;
+    const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return res.status(r.status).json({ error: `Hugging Face 搜索失败 (${r.status})` });
+    const raw = await r.json();
+    const results = (Array.isArray(raw) ? raw : []).map((m) => ({
+      id: m.id,
+      name: m.id.split('/').pop(),
+      author: m.id.split('/')[0] || '',
+      category:
+        m.pipeline_tag === 'text-to-video' || m.pipeline_tag === 'image-to-video' ? 'video' :
+        m.pipeline_tag === 'text-to-image' ? 'image' :
+        (m.tags || []).includes('gguf') ? 'vlm' : category === 'all' ? 'custom' : category,
+      downloads: m.downloads || 0,
+      likes: m.likes || 0,
+      pipelineTag: m.pipeline_tag || '',
+    }));
+    return res.json({ ok: true, results });
+  } catch (err) {
+    return res.status(502).json({ error: `搜索 Hugging Face 失败：${err.message}` });
+  }
+});
+
+// Google Drive Outputs I/O API (only successful runs are stored; outputs can be streamed & reused as inputs!)
+app.get('/api/v1/outputs', async (req, res) => {
+  const backend = resolveColabBackend(req);
+  if (!backend) return res.json({ ok: true, connected: false, outputs: [] });
+  try {
+    const r = await fetch(`${backend}/api/studio/outputs`, { signal: AbortSignal.timeout(8000) });
+    const d = await r.json();
+    return res.status(r.status).json({ ...d, connected: true });
+  } catch (err) {
+    return res.json({ ok: true, connected: false, outputs: [], error: err.message });
+  }
+});
+
+app.get('/api/v1/outputs/file', async (req, res) => {
+  const backend = resolveColabBackend(req);
+  const name = String(req.query.name || '').trim();
+  if (!backend || !name) return res.status(404).send('Not found');
+  try {
+    const upstream = await fetch(`${backend}/api/studio/outputs/file?name=${encodeURIComponent(name)}`, {
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!upstream.ok) return res.status(upstream.status).send('Not found');
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    return res.send(buf);
+  } catch {
+    return res.status(502).send('Upstream error');
+  }
+});
+
+app.post('/api/v1/outputs/delete', async (req, res) => {
+  if (!isAuthorizedExternalCall(req)) return res.status(401).json({ error: 'Unauthorized' });
+  const backend = resolveColabBackend(req);
+  if (!backend) return res.status(503).json({ error: 'Colab GPU 节点未在线' });
+  try {
+    const r = await fetch(`${backend}/api/studio/outputs/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req.body || {}),
+      signal: AbortSignal.timeout(10000),
+    });
+    return res.status(r.status).json(await r.json());
+  } catch (err) {
+    return res.status(502).json({ error: err.message });
+  }
+});
+
 app.post('/api/v1/models/download', async (req, res) => {
   if (!isAuthorizedExternalCall(req)) return res.status(401).json({ error: 'Unauthorized' });
   const backend = resolveColabBackend(req);

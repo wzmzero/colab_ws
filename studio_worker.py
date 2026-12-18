@@ -473,6 +473,96 @@ def _is_video_model(model_id: str, media_type: str) -> bool:
     return any(k in low for k in ["minimax", "ltx", "wan", "video", "cogvideo", "hunyuan", "mochi"])
 
 
+def _ensure_diffusers_video_ready(model_id: str):
+    """Ensure diffusers is installed AND new enough to include LTXPipeline / WanPipeline."""
+    need_upgrade = False
+    try:
+        import diffusers
+        if not (hasattr(diffusers, "LTXPipeline") and hasattr(diffusers, "WanPipeline")):
+            need_upgrade = True
+    except ImportError:
+        need_upgrade = True
+
+    if need_upgrade:
+        _update_progress(True, "installing_deps", model_id, "检测到旧版 diffusers，正在自动升级至最新版（支持 LTX-Video / Wan2.1）...", 12)
+        subprocess.run(
+            [
+                sys.executable, "-m", "pip", "install", "-q", "-U",
+                "diffusers>=0.32.2", "transformers>=4.46.0", "accelerate",
+                "safetensors", "imageio", "imageio-ffmpeg", "sentencepiece", "ftfy",
+            ],
+            check=True,
+        )
+        import importlib
+        import diffusers
+        importlib.reload(diffusers)
+
+    import torch
+    import diffusers
+    from diffusers.utils import export_to_video
+    return torch, diffusers, export_to_video
+
+
+def _save_successful_output_to_drive(media_bytes: bytes, ext: str, meta: dict):
+    """Persist output media + input/output metadata JSON to Google Drive ONLY when generation succeeds."""
+    out_dir = os.path.join(DRIVE_ROOT, "outputs")
+    if not os.path.exists(os.path.dirname(DRIVE_ROOT)):
+        return None
+    os.makedirs(out_dir, exist_ok=True)
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    item_id = f"{ts}_{int(time.time() * 1000) % 10000:04d}"
+    media_name = f"{item_id}.{ext}"
+    media_path = os.path.join(out_dir, media_name)
+    with open(media_path, "wb") as f:
+        f.write(media_bytes)
+
+    record = {
+        "id": item_id,
+        "filename": media_name,
+        "mediaType": "video" if ext == "mp4" else "image",
+        "sizeMb": round(len(media_bytes) / (1024 * 1024), 2),
+        "createdAt": int(time.time() * 1000),
+        "previewUrl": f"/api/v1/outputs/file?name={media_name}",
+        **meta,
+    }
+    with open(os.path.join(out_dir, f"{item_id}.json"), "w", encoding="utf-8") as mf:
+        json.dump(record, mf, ensure_ascii=False, indent=2)
+    return record
+
+
+def list_drive_outputs():
+    out_dir = os.path.join(DRIVE_ROOT, "outputs")
+    if not os.path.isdir(out_dir):
+        return []
+    items = []
+    seen = set()
+    for fn in sorted(os.listdir(out_dir), reverse=True):
+        if fn.endswith(".json"):
+            try:
+                rec = json.load(open(os.path.join(out_dir, fn), encoding="utf-8"))
+                media_fn = rec.get("filename", "")
+                if media_fn and os.path.isfile(os.path.join(out_dir, media_fn)):
+                    items.append(rec)
+                    seen.add(media_fn)
+            except Exception:
+                pass
+    for fn in sorted(os.listdir(out_dir), reverse=True):
+        if fn in seen or not fn.endswith((".mp4", ".png", ".jpg", ".webp")):
+            continue
+        full = os.path.join(out_dir, fn)
+        items.append({
+            "id": os.path.splitext(fn)[0],
+            "filename": fn,
+            "mediaType": "video" if fn.endswith(".mp4") else "image",
+            "sizeMb": round(os.path.getsize(full) / (1024 * 1024), 2),
+            "createdAt": int(os.path.getmtime(full) * 1000),
+            "previewUrl": f"/api/v1/outputs/file?name={fn}",
+            "prompt": "",
+            "model": "",
+        })
+    return items[:60]
+
+
 def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int, height: int, steps: int, num_frames: int, fps: int):
     ensure_weights_only_drive()
     if STATE["engine"] == "llama":
@@ -482,29 +572,17 @@ def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int
     STATE["engine"] = "generating"
     STATE["active_model"] = model_id
     kind_label = "视频生成" if is_video else "图像生成"
-    STATE["status_message"] = f"正在下载/加载 {model_id} 权重至 Google Drive 缓存并准备{kind_label}..."
-    _update_progress(True, "downloading_weights", model_id, f"正在检查 Google Drive 权重缓存并加载 {model_id}...", 15)
+    STATE["status_message"] = f"正在检查 Google Drive 权重并准备{kind_label}: {model_id}"
+    _update_progress(True, "downloading_weights", model_id, f"正在准备 {model_id} ({kind_label})...", 15)
 
-    try:
-        import torch
-        import diffusers
-        from diffusers.utils import export_to_video
-    except ImportError:
-        _update_progress(True, "installing_deps", model_id, "首次安装 diffusers / imageio-ffmpeg 推理依赖...", 10)
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "diffusers>=0.32.0", "transformers", "accelerate", "safetensors", "imageio", "imageio-ffmpeg", "sentencepiece"],
-            check=True,
-        )
-        import torch
-        import diffusers
-        from diffusers.utils import export_to_video
+    torch, diffusers, export_to_video = _ensure_diffusers_video_ready(model_id)
 
     use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
     dtype = torch.bfloat16 if use_bf16 else torch.float16
 
     pipe = STATE.get("_pipe")
     if pipe is None or STATE.get("_pipe_model") != model_id:
-        _update_progress(True, "downloading_weights", model_id, f"正在从 Hugging Face 下载权重至 Google Drive ({os.environ.get('HF_HOME', '')})...", 35)
+        _update_progress(True, "downloading_weights", model_id, f"正在下载/读取权重至 Google Drive ({os.environ.get('HF_HOME', '')})...", 35)
         low = model_id.lower()
         if is_video:
             if "ltx" in low and hasattr(diffusers, "LTXPipeline"):
@@ -512,7 +590,6 @@ def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int
             elif "wan" in low and hasattr(diffusers, "WanPipeline"):
                 pipe = diffusers.WanPipeline.from_pretrained(model_id, torch_dtype=dtype)
             elif hasattr(diffusers, "DiffusionPipeline"):
-                # Works for MiniMax / CogVideoX / Hunyuan / custom HF video repos with trust_remote_code
                 pipe = diffusers.DiffusionPipeline.from_pretrained(model_id, torch_dtype=dtype, trust_remote_code=True)
             else:
                 raise RuntimeError(f"当前 diffusers 版本不支持视频模型 {model_id}")
@@ -540,7 +617,7 @@ def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int
             num_frames=num_frames,
             num_inference_steps=steps,
         ).frames[0]
-        _update_progress(True, "encoding", model_id, "推理完成，正在封装 MP4 视频返回网页（不写网盘）...", 92)
+        _update_progress(True, "encoding", model_id, "推理成功，正在封装 MP4 并保存至 Google Drive...", 92)
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
             tmp_mp4 = tf.name
         try:
@@ -550,8 +627,11 @@ def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int
             if os.path.exists(tmp_mp4):
                 os.remove(tmp_mp4)
 
+        saved = _save_successful_output_to_drive(mp4_bytes, "mp4", {
+            "prompt": prompt, "model": model_id, "width": width, "height": height, "steps": steps, "numFrames": num_frames, "fps": fps,
+        })
         STATE["engine"] = "idle"
-        STATE["status_message"] = f"✅ 视频生成完成（{len(mp4_bytes)/1024/1024:.2f} MB，已直接返回网页，仅权重存磁盘）"
+        STATE["status_message"] = f"✅ 视频生成成功（{len(mp4_bytes)/1024/1024:.2f} MB，已自动保存至 Google Drive）"
         _update_progress(False, "ready", model_id, STATE["status_message"], 100)
         return {
             "ok": True,
@@ -559,21 +639,27 @@ def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int
             "model": model_id,
             "mimeType": "video/mp4",
             "videoDataUrl": "data:video/mp4;base64," + base64.b64encode(mp4_bytes).decode("utf-8"),
+            "savedRecord": saved,
         }
 
     guidance = 0.0 if ("turbo" in model_id.lower() or "schnell" in model_id.lower()) else 5.0
     img = pipe(prompt=prompt, width=width, height=height, num_inference_steps=steps, guidance_scale=guidance).images[0]
     buf = io.BytesIO()
     img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+    saved = _save_successful_output_to_drive(png_bytes, "png", {
+        "prompt": prompt, "model": model_id, "width": width, "height": height, "steps": steps,
+    })
     STATE["engine"] = "idle"
-    STATE["status_message"] = "✅ 图像生成完成（已直接返回网页，仅权重存磁盘）"
+    STATE["status_message"] = "✅ 图像生成成功（已自动保存至 Google Drive）"
     _update_progress(False, "ready", model_id, STATE["status_message"], 100)
     return {
         "ok": True,
         "mediaType": "image",
         "model": model_id,
         "mimeType": "image/png",
-        "imageDataUrl": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8"),
+        "imageDataUrl": "data:image/png;base64," + base64.b64encode(png_bytes).decode("utf-8"),
+        "savedRecord": saved,
     }
 
 
@@ -698,6 +784,32 @@ def create_app():
         await asyncio.to_thread(stop_engine, "all")
         return web.json_response({"ok": True, "engine": "idle"})
 
+    async def handle_list_outputs(_req):
+        items = await asyncio.to_thread(list_drive_outputs)
+        return web.json_response({"ok": True, "outputs": items, "driveMounted": os.path.isdir(DRIVE_ROOT)})
+
+    async def handle_output_file(req):
+        name = os.path.basename(req.query.get("name", ""))
+        out_dir = os.path.realpath(os.path.join(DRIVE_ROOT, "outputs"))
+        full = os.path.realpath(os.path.join(out_dir, name))
+        if not name or not full.startswith(out_dir) or not os.path.isfile(full):
+            return web.Response(status=404, text="Not found")
+        return web.FileResponse(full)
+
+    async def handle_delete_output(req):
+        body = await req.json()
+        name = os.path.basename(str(body.get("filename") or ""))
+        out_dir = os.path.realpath(os.path.join(DRIVE_ROOT, "outputs"))
+        full = os.path.realpath(os.path.join(out_dir, name))
+        if not name or not full.startswith(out_dir):
+            return web.json_response({"error": "无效文件名"}, status=400)
+        if os.path.isfile(full):
+            os.remove(full)
+        meta_file = os.path.splitext(full)[0] + ".json"
+        if os.path.isfile(meta_file):
+            os.remove(meta_file)
+        return web.json_response({"ok": True, "deleted": name})
+
     app.router.add_get("/api/studio/status", handle_status)
     app.router.add_post("/api/studio/models/download", handle_model_download)
     app.router.add_post("/api/studio/models/delete", handle_model_delete)
@@ -705,6 +817,9 @@ def create_app():
     app.router.add_post("/api/studio/llama/chat", handle_llama_chat)
     app.router.add_post("/api/studio/generate", handle_generate)
     app.router.add_post("/api/studio/stop", handle_stop_all)
+    app.router.add_get("/api/studio/outputs", handle_list_outputs)
+    app.router.add_get("/api/studio/outputs/file", handle_output_file)
+    app.router.add_post("/api/studio/outputs/delete", handle_delete_output)
     return app
 
 

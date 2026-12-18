@@ -444,12 +444,76 @@ def create_app():
 
     async def handle_llama_chat(req):
         if STATE["engine"] != "llama":
-            return web.json_response({"error": "请先在左侧点击「启动 llama.cpp 模型」等待模型加载完成。"}, status=400)
+            return web.json_response({"error": "Colab GPU 上的 llama.cpp 模型尚未启动，请先在网页点击「启动模型」。"}, status=400)
         body = await req.json()
         async with ClientSession() as session:
             async with session.post(f"http://127.0.0.1:{LLAMA_PORT}/v1/chat/completions", json=body, timeout=300) as resp:
                 data = await resp.read()
                 return web.Response(status=resp.status, body=data, content_type=resp.content_type)
+
+    async def handle_colab_generate(req):
+        """Run image generation directly on Colab GPU using diffusers (weights cached in Google Drive HF_HOME)."""
+        body = await req.json()
+        prompt = str(body.get("prompt") or "").strip()
+        model_id = str(body.get("model") or "stabilityai/sdxl-turbo").strip()
+        width = min(1280, max(256, int(body.get("width") or 512)))
+        height = min(1280, max(256, int(body.get("height") or 512)))
+        steps = min(30, max(1, int(body.get("steps") or 4)))
+        if not prompt:
+            return web.json_response({"error": "缺少 prompt 参数"}, status=400)
+
+        def _gen():
+            import base64
+            import io
+            ensure_drive_layout()
+            # Free llama-server VRAM before loading diffusion pipeline
+            if STATE["engine"] == "llama":
+                stop_engine("llama")
+            STATE["engine"] = "diffusers"
+            STATE["active_model"] = model_id
+            STATE["status_message"] = f"正在 Colab GPU 运行生图模型 {model_id}（权重缓存于 Google Drive）..."
+            try:
+                import torch
+                from diffusers import AutoPipelineForText2Image
+            except ImportError:
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "diffusers", "transformers", "accelerate", "safetensors"], check=True)
+                import torch
+                from diffusers import AutoPipelineForText2Image
+
+            pipe = STATE.get("_diffusers_pipe")
+            if pipe is None or STATE.get("_diffusers_model") != model_id:
+                pipe = AutoPipelineForText2Image.from_pretrained(
+                    model_id,
+                    torch_dtype=torch.float16,
+                    variant="fp16" if "turbo" in model_id.lower() else None,
+                )
+                pipe.enable_model_cpu_offload()
+                STATE["_diffusers_pipe"] = pipe
+                STATE["_diffusers_model"] = model_id
+
+            guidance = 0.0 if "turbo" in model_id.lower() or "schnell" in model_id.lower() else 5.0
+            img = pipe(prompt=prompt, width=width, height=height, num_inference_steps=steps, guidance_scale=guidance).images[0]
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            out_name = f"colab_gen_{int(time.time())}.png"
+            out_dir = os.path.join(DRIVE_ROOT, "outputs")
+            if os.path.isdir(out_dir):
+                img.save(os.path.join(out_dir, out_name))
+            STATE["status_message"] = f"生图完成：{out_name}（已同步至 Google Drive）"
+            return {
+                "ok": True,
+                "model": model_id,
+                "mimeType": "image/png",
+                "imageDataUrl": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8"),
+                "savedDrivePath": os.path.join(out_dir, out_name) if os.path.isdir(out_dir) else "",
+            }
+
+        try:
+            result = await asyncio.to_thread(_gen)
+            return web.json_response(result)
+        except Exception as exc:
+            STATE["status_message"] = f"Colab 生图失败: {exc}"
+            return web.json_response({"error": f"Colab GPU 生图失败: {exc}"}, status=500)
 
     async def handle_comfy_start(_req):
         threading.Thread(target=_start_comfy_thread, daemon=True).start()
@@ -457,6 +521,8 @@ def create_app():
 
     async def handle_stop_all(_req):
         await asyncio.to_thread(stop_engine, "all")
+        STATE["_diffusers_pipe"] = None
+        STATE["_diffusers_model"] = ""
         STATE["status_message"] = "已释放全部 GPU 显存"
         return web.json_response({"ok": True, "engine": "idle"})
 
@@ -468,7 +534,7 @@ def create_app():
     async def handle_drive_download(req):
         body = await req.json()
         url = str(body.get("url") or "").strip()
-        folder = str(body.get("folder") or "unet").strip()
+        folder = str(body.get("folder") or "llama_cache").strip()
         filename = str(body.get("filename") or "").strip()
         hf_token = str(body.get("hfToken") or "").strip()
         if not url.startswith("http"):
@@ -491,55 +557,15 @@ def create_app():
             return web.Response(status=404, text="Not found")
         return web.FileResponse(full)
 
-    # Proxy ComfyUI HTTP & WebSocket when ComfyUI is active
-    async def handle_comfy_ws(req):
-        ws_client = web.WebSocketResponse()
-        await ws_client.prepare(req)
-        if STATE["engine"] != "comfyui":
-            await ws_client.send_json({"type": "status", "data": {"status": {"exec_info": {"queue_remaining": 0}}}})
-            async for _ in ws_client:
-                pass
-            return ws_client
-        qs = f"?{req.query_string}" if req.query_string else ""
-        async with ClientSession() as session:
-            async with session.ws_connect(f"http://127.0.0.1:{COMFY_PORT}/ws{qs}") as ws_up:
-                async def fwd_up():
-                    async for msg in ws_up:
-                        if msg.type == WSMsgType.TEXT:
-                            await ws_client.send_str(msg.data)
-                        elif msg.type == WSMsgType.BINARY:
-                            await ws_client.send_bytes(msg.data)
-
-                async def fwd_down():
-                    async for msg in ws_client:
-                        if msg.type == WSMsgType.TEXT:
-                            await ws_up.send_str(msg.data)
-                        elif msg.type == WSMsgType.BINARY:
-                            await ws_up.send_bytes(msg.data)
-
-                await asyncio.gather(fwd_up(), fwd_down(), return_exceptions=True)
-        return ws_client
-
-    async def handle_comfy_fallback(req):
-        if STATE["engine"] != "comfyui":
-            return web.json_response({"error": "ComfyUI 未启动，请先切换到 ComfyUI 引擎"}, status=503)
-        target = f"http://127.0.0.1:{COMFY_PORT}{req.path_qs}"
-        body = await req.read()
-        async with ClientSession() as session:
-            async with session.request(req.method, target, data=body or None, headers={"Content-Type": req.headers.get("Content-Type", "application/json")}) as resp:
-                data = await resp.read()
-                return web.Response(status=resp.status, body=data, content_type=resp.content_type)
-
     app.router.add_get("/api/studio/status", handle_status)
     app.router.add_post("/api/studio/llama/start", handle_llama_start)
     app.router.add_post("/api/studio/llama/chat", handle_llama_chat)
+    app.router.add_post("/api/studio/generate", handle_colab_generate)
     app.router.add_post("/api/studio/comfy/start", handle_comfy_start)
     app.router.add_post("/api/studio/stop", handle_stop_all)
     app.router.add_get("/api/studio/drive/inventory", handle_drive_inventory)
     app.router.add_post("/api/studio/drive/download", handle_drive_download)
     app.router.add_get("/api/studio/drive/raw", handle_drive_raw)
-    app.router.add_get("/ws", handle_comfy_ws)
-    app.router.add_route("*", "/{tail:.*}", handle_comfy_fallback)
     return app
 
 

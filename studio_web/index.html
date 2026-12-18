@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Cloud Studio — 云端可视化多模态工作流</title>
+  <title>AI Cloud Studio — Colab GPU 可视化工作流 & 开放 API</title>
   <style>
     :root {
       --bg: #090c12;
@@ -15,10 +15,8 @@
       --text: #f1f5f9;
       --muted: #94a3b8;
       --blue: #3b82f6;
-      --blue-hover: #2563eb;
       --cyan: #22d3ee;
       --green: #22c55e;
-      --amber: #f59e0b;
       --red: #f43f5e;
     }
     * { box-sizing: border-box; }
@@ -35,14 +33,14 @@
       padding: 0 18px; background: rgba(17, 22, 34, 0.96); border-bottom: 1px solid var(--border); gap: 12px; z-index: 20;
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; letter-spacing: -0.02em; }
-    .live-dot {
-      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
-      padding: 3px 9px; border-radius: 999px; background: rgba(34,197,94,0.12); color: #86efac; border: 1px solid rgba(34,197,94,0.3);
+    .gpu-pill {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600;
+      padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,0.12); color: #cbd5e1; border: 1px solid var(--border);
     }
-    .live-dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .gpu-pill.online { background: rgba(34,197,94,0.12); color: #86efac; border-color: rgba(34,197,94,0.35); }
     .nav-tabs { display: flex; gap: 4px; background: rgba(255,255,255,0.04); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
     .nav-tab {
-      border: none; background: transparent; color: var(--muted); padding: 6px 14px; border-radius: 7px;
+      border: none; background: transparent; color: var(--muted); padding: 6px 13px; border-radius: 7px;
       font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s;
     }
     .nav-tab.active { background: rgba(59,130,246,0.22); color: #fff; border: 1px solid rgba(59,130,246,0.4); }
@@ -86,11 +84,10 @@
     #wires-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
     .wire { fill: none; stroke: rgba(148,163,184,0.35); stroke-width: 2.5; transition: stroke .2s; }
     .wire.active { stroke: var(--cyan); filter: drop-shadow(0 0 6px rgba(34,211,238,0.55)); stroke-dasharray: 7 5; animation: dash 1.2s linear infinite; }
-    .wire.done { stroke: var(--green); }
     @keyframes dash { to { stroke-dashoffset: -24; } }
 
     .node {
-      position: absolute; width: 255px; background: var(--node-bg); border: 1.5px solid var(--border);
+      position: absolute; width: 250px; background: var(--node-bg); border: 1.5px solid var(--border);
       border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,0.42); z-index: 2; cursor: grab;
       transition: border-color .15s, box-shadow .15s, opacity .2s;
     }
@@ -111,7 +108,7 @@
     .node-badge.error { background: rgba(244,63,94,0.2); color: #fda4af; }
     .node-body { padding: 10px 12px; font-size: 11px; color: var(--muted); line-height: 1.5; }
     .node-meta { color: #e2e8f0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
-    .node-thumb { width: 100%; height: 110px; object-fit: cover; border-radius: 8px; margin-top: 6px; border: 1px solid var(--border); background: #0b0e14; }
+    .node-thumb { width: 100%; height: 105px; object-fit: cover; border-radius: 8px; margin-top: 6px; border: 1px solid var(--border); background: #0b0e14; }
     .node-snippet {
       margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: rgba(0,0,0,0.28);
       color: #cbd5e1; font-size: 11px; max-height: 76px; overflow: hidden; display: -webkit-box;
@@ -144,28 +141,30 @@
     .dropzone:hover { background: rgba(56,189,248,0.11); }
     .result-box {
       background: #0b0f17; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
-      font-size: 12px; line-height: 1.65; color: #e2e8f0; white-space: pre-wrap; max-height: 280px; overflow-y: auto;
+      font-size: 12px; line-height: 1.65; color: #e2e8f0; white-space: pre-wrap; max-height: 260px; overflow-y: auto;
     }
     .row { display: flex; align-items: center; gap: 8px; }
 
-    /* View 2: Drive */
-    .drive-view { flex-direction: column; padding: 24px; overflow-y: auto; gap: 16px; user-select: text; }
+    /* API View & Drive View */
+    .scroll-view { flex-direction: column; padding: 24px; overflow-y: auto; gap: 16px; user-select: text; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
     .drive-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
     .drive-item {
       background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
       display: flex; flex-direction: column; gap: 8px;
     }
     .drive-item img { width: 100%; height: 140px; object-fit: cover; border-radius: 8px; background: #0b0e14; }
+    pre.code {
+      background: #0a0e16; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #7dd3fc;
+      overflow-x: auto; line-height: 1.55; margin: 8px 0 0;
+    }
+    .method-tag {
+      font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 6px;
+      background: rgba(59,130,246,0.2); color: #93c5fd; font-family: monospace;
+    }
+    .method-get { background: rgba(34,197,94,0.2); color: #86efac; }
 
-    /* Modal */
-    .modal-bg {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.68); backdrop-filter: blur(5px);
-      display: none; align-items: center; justify-content: center; z-index: 100; user-select: text;
-    }
-    .modal {
-      width: 460px; max-width: 92vw; background: var(--panel); border: 1px solid var(--border);
-      border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.55);
-    }
     .toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 200;
       background: #1e293b; border: 1px solid rgba(56,189,248,0.45); color: #f8fafc;
@@ -179,16 +178,16 @@
     <header class="topbar">
       <div class="brand">
         <span>✦ AI Cloud Studio</span>
-        <span class="live-dot">后端常驻运行</span>
+        <span class="gpu-pill" id="gpu-pill">⚪ 等待 Colab GPU 上线</span>
       </div>
 
       <nav class="nav-tabs">
         <button class="nav-tab active" data-view="canvas" id="nav-canvas">🔀 可视化工作流</button>
+        <button class="nav-tab" data-view="api" id="nav-api">🔌 开放 API & 调试</button>
         <button class="nav-tab" data-view="drive" id="nav-drive">☁️ Google Drive 云盘</button>
       </nav>
 
       <div class="top-actions">
-        <button class="btn" id="btn-hf-modal">🔑 配置 HF Token</button>
         <button class="btn btn-cyan" id="btn-google-auth">👤 Google 登录 & 云盘</button>
         <button class="btn btn-primary" id="btn-run-all">▶ 一键运行全流程</button>
       </div>
@@ -208,50 +207,50 @@
           <svg id="wires-svg"></svg>
 
           <!-- Node 1: Input -->
-          <div class="node selected" id="node-input" data-id="input" style="left:48px;top:120px;">
+          <div class="node selected" id="node-input" data-id="input" style="left:32px;top:115px;">
             <div class="node-head">
               <span>📥 1. 图像 / 文字输入</span>
               <span class="node-badge" id="badge-input">就绪</span>
             </div>
             <div class="node-body" id="body-input">
               <div class="node-meta">点击右侧上传图片或输入提示词</div>
-              <div class="node-snippet" id="preview-input-text">请详细分析这张图片的风格、构图与光影，并生成一段可用于 FLUX 的英文提示词。</div>
+              <div class="node-snippet">请详细分析这张图片的风格、构图与光影，并生成一段高质量英文生图提示词。</div>
             </div>
             <div class="port port-out"></div>
           </div>
 
-          <!-- Node 2: Multimodal Analysis -->
-          <div class="node" id="node-analyze" data-id="analyze" style="left:360px;top:95px;">
+          <!-- Node 2: Colab llama.cpp Multimodal Analysis -->
+          <div class="node" id="node-analyze" data-id="analyze" style="left:325px;top:90px;">
             <div class="port port-in"></div>
             <div class="node-head">
-              <span>🧠 2. 多模态分析 (HF)</span>
+              <span>🧠 2. Colab 多模态分析</span>
               <span class="node-badge" id="badge-analyze">待命</span>
             </div>
             <div class="node-body">
-              <div class="node-meta" id="meta-analyze">Qwen/Qwen2.5-VL-7B-Instruct</div>
-              <div>输入图像 + 文字 → 深度分析并提炼英文 Prompt</div>
+              <div class="node-meta" id="meta-analyze">unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M</div>
+              <div>Colab GPU · llama.cpp 量化推理（缓存存网盘）</div>
               <div class="node-snippet" id="preview-analyze" style="display:none;"></div>
             </div>
             <div class="port port-out"></div>
           </div>
 
-          <!-- Node 3: Image Generation -->
-          <div class="node" id="node-generate" data-id="generate" style="left:675px;top:95px;">
+          <!-- Node 3: Colab Diffusers Image Generation -->
+          <div class="node" id="node-generate" data-id="generate" style="left:620px;top:90px;">
             <div class="port port-in"></div>
             <div class="node-head">
-              <span>🎨 3. 图像生成 (HF)</span>
+              <span>🎨 3. Colab 图像生成</span>
               <span class="node-badge" id="badge-generate">待命</span>
             </div>
             <div class="node-body">
-              <div class="node-meta" id="meta-generate">black-forest-labs/FLUX.1-schnell</div>
-              <div>接收提炼提示词 → 秒级生成高清图像</div>
+              <div class="node-meta" id="meta-generate">stabilityai/sdxl-turbo</div>
+              <div>Colab GPU · Diffusers 本地生图（结果存网盘）</div>
               <img class="node-thumb" id="preview-generate-img" style="display:none;" alt="generated" />
             </div>
             <div class="port port-out"></div>
           </div>
 
           <!-- Node 4: Google Drive Archive -->
-          <div class="node" id="node-drive" data-id="drive" style="left:360px;top:370px;">
+          <div class="node" id="node-drive" data-id="drive" style="left:325px;top:365px;">
             <div class="port port-in"></div>
             <div class="node-head">
               <span>☁️ 4. Google Drive 归档</span>
@@ -259,7 +258,7 @@
             </div>
             <div class="node-body">
               <div class="node-meta">Google Drive / AI_Cloud_Studio</div>
-              <div id="preview-drive">登录 Google 账号后自动将分析报告与生成图像归档到你的云盘。</div>
+              <div id="preview-drive">登录 Google 账号后自动归档分析报告与生成图像。</div>
             </div>
           </div>
         </div>
@@ -267,16 +266,66 @@
         <aside class="inspector" id="inspector"></aside>
       </section>
 
-      <!-- VIEW 2: GOOGLE DRIVE ASSETS -->
-      <section class="view drive-view" id="view-drive">
+      <!-- VIEW 2: EXPOSED PUBLIC API & TESTER -->
+      <section class="view scroll-view" id="view-api">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h2 style="margin:0;font-size:18px;">🔌 开放推理 API（Colab GPU 驱动 · 标准输入/输出接口）</h2>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">任何外部程序、工作流工具（Dify / n8n / LangChain / OpenAI SDK）均可通过以下固定接口直接调用你的 Colab GPU 推理</div>
+          </div>
+          <button class="btn btn-cyan" id="btn-open-schema">📄 查看 JSON Schema</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div style="font-size:13px;font-weight:700;margin-bottom:8px;">🔑 API 接入凭证</div>
+            <label class="label">API Base URL（常驻固定域名）</label>
+            <input class="input" id="api-base-url" readonly />
+            <label class="label">API Key（用于 Header: Authorization: Bearer &lt;KEY&gt;）</label>
+            <div class="row">
+              <input class="input" id="api-key-val" readonly style="flex:1;font-family:monospace;" />
+              <button class="btn" id="btn-copy-key">复制</button>
+              <button class="btn btn-danger" id="btn-rotate-key">重置</button>
+            </div>
+            <div style="font-size:11px;color:var(--muted);margin-top:8px;">
+              OpenAI 兼容地址：<code id="openai-base-url" style="color:var(--cyan);"></code>（模型填 <code>colab-gguf</code>）
+            </div>
+          </div>
+
+          <div class="card">
+            <div style="font-size:13px;font-weight:700;margin-bottom:8px;">⚡ 在线接口调试器（实时测试输入/输出）</div>
+            <div class="row">
+              <select class="select" id="tester-endpoint" style="flex:1;">
+                <option value="GET:/api/v1/status">GET /api/v1/status（查询 Colab GPU 状态）</option>
+                <option value="POST:/api/v1/models/load">POST /api/v1/models/load（切换 Colab GGUF 模型）</option>
+                <option value="POST:/api/v1/analyze">POST /api/v1/analyze（多模态图文分析）</option>
+                <option value="POST:/api/v1/generate">POST /api/v1/generate（Colab 图像生成）</option>
+                <option value="POST:/api/v1/pipeline/run">POST /api/v1/pipeline/run（分析+生图全流程）</option>
+                <option value="POST:/v1/chat/completions">POST /v1/chat/completions（OpenAI 兼容）</option>
+              </select>
+              <button class="btn btn-primary" id="btn-test-api">发送请求</button>
+            </div>
+            <label class="label">Request JSON Input</label>
+            <textarea class="textarea" id="tester-body" rows="4" style="font-family:monospace;font-size:11px;"></textarea>
+            <label class="label">Response JSON Output</label>
+            <pre class="code" id="tester-output" style="max-height:170px;overflow:auto;">点击「发送请求」查看实时响应...</pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="font-size:13px;font-weight:700;margin-bottom:10px;">📚 暴露的全部输入 / 输出接口清单</div>
+          <div id="api-docs-list" style="display:flex;flex-direction:column;gap:12px;"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: GOOGLE DRIVE ASSETS -->
+      <section class="view scroll-view" id="view-drive">
         <div class="row" style="justify-content:space-between;">
           <div>
             <h2 style="margin:0;font-size:18px;">☁️ Google Drive 云盘资产（AI_Cloud_Studio）</h2>
-            <div style="font-size:12px;color:var(--muted);margin-top:4px;">网页内 Google 登录一键直连你的云盘，所有生成的图像与分析报告自动持久保存，不占本地空间</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">网页内 Google 登录一键直连你的云盘，分析报告与生成图像自动归档保存</div>
           </div>
-          <div class="row">
-            <button class="btn btn-primary" id="btn-refresh-drive">🔄 刷新云盘文件</button>
-          </div>
+          <button class="btn btn-primary" id="btn-refresh-drive">🔄 刷新云盘文件</button>
         </div>
         <div class="drive-grid" id="drive-files-grid">
           <div style="font-size:13px;color:var(--muted);">请先点击右上角「👤 Google 登录 & 云盘」授权后即可查看云盘文件。</div>
@@ -285,62 +334,46 @@
     </main>
   </div>
 
-  <!-- MODAL: HF TOKEN -->
-  <div class="modal-bg" id="hf-modal">
-    <div class="modal">
-      <div class="row" style="justify-content:space-between;margin-bottom:12px;">
-        <div style="font-size:15px;font-weight:700;">🔑 配置 Hugging Face 推理 Token</div>
-        <button class="btn" id="btn-close-hf">关闭</button>
-      </div>
-      <div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:12px;">
-        常驻云端后端通过 Hugging Face Inference Router 直接调度 7B~72B 多模态模型与 FLUX 生图。Token 会加密保存在你的浏览器 HttpOnly Cookie 中，仅配置一次即可长期使用。
-      </div>
-      <label class="label">Hugging Face Access Token（hf_...）</label>
-      <input class="input" id="hf-token-input" type="password" placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxx" />
-      <div class="row" style="margin-top:14px;">
-        <button class="btn btn-primary" id="btn-save-hf" style="flex:1;justify-content:center;">保存并启用云端推理</button>
-        <button class="btn btn-danger" id="btn-clear-hf">清除</button>
-      </div>
-    </div>
-  </div>
-
   <div class="toast" id="toast"></div>
 
   <script type="module">
     const $ = (id) => document.getElementById(id);
+    const BASE_URL = window.location.origin;
 
     const state = {
       selectedNode: 'input',
       template: 'full',
-      hfConfigured: false,
+      apiKey: '',
+      colabStatus: { connected: false, engine: 'offline', activeModel: '', statusMessage: '' },
       googleUser: null,
       googleAccessToken: '',
       input: {
-        prompt: '请详细分析这张图片的风格、构图与光影，并生成一段可用于 FLUX 的高质量英文提示词。',
+        prompt: '请详细分析这张图片的风格、构图与光影，并生成一段高质量英文生图提示词。',
         imageDataUrl: '',
         imageName: '',
       },
       analyze: {
         enabled: true,
-        model: 'Qwen/Qwen2.5-VL-7B-Instruct',
+        model: 'unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M',
         customModel: '',
-        temperature: 0.6,
+        ctxSize: 8192,
+        kvQuant: 'q8_0',
+        flashAttn: true,
         resultText: '',
         extractedPrompt: '',
       },
       generate: {
         enabled: true,
-        model: 'black-forest-labs/FLUX.1-schnell',
+        model: 'stabilityai/sdxl-turbo',
         customModel: '',
         useAnalyzedPrompt: true,
         manualPrompt: 'cinematic futuristic neon city in rain, ultra detailed, 8k photography',
-        width: 1024,
-        height: 1024,
+        width: 512,
+        height: 512,
         steps: 4,
         imageDataUrl: '',
       },
       drive: {
-        enabled: true,
         autoSaveReport: true,
         autoSaveImage: true,
         savedFiles: [],
@@ -354,7 +387,7 @@
       ['analyze', 'drive'],
     ];
 
-    function showToast(msg, ms = 3000) {
+    function showToast(msg, ms = 3200) {
       const t = $('toast');
       t.textContent = msg;
       t.style.display = 'block';
@@ -369,7 +402,6 @@
       el.textContent = text;
     }
 
-    // Draw SVG Bezier curves between nodes
     function drawWires(activeEdge = '') {
       const svg = $('wires-svg');
       const wrapRect = $('canvas-wrap').getBoundingClientRect();
@@ -384,12 +416,10 @@
         const y1 = a.top + a.height / 2 - wrapRect.top;
         const x2 = b.left - wrapRect.left;
         const y2 = b.top + b.height / 2 - wrapRect.top;
-        const dx = Math.max(60, Math.abs(x2 - x1) * 0.5);
+        const dx = Math.max(55, Math.abs(x2 - x1) * 0.5);
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         path.setAttribute('d', `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
-        let cls = 'wire';
-        if (activeEdge === `${fromId}->${toId}`) cls += ' active';
-        path.setAttribute('class', cls);
+        path.setAttribute('class', activeEdge === `${fromId}->${toId}` ? 'wire active' : 'wire');
         svg.appendChild(path);
       }
     }
@@ -400,8 +430,7 @@
       nodeEl.addEventListener('pointerdown', (e) => {
         selectNode(nodeEl.dataset.id);
         dragging = true;
-        startX = e.clientX;
-        startY = e.clientY;
+        startX = e.clientX; startY = e.clientY;
         origL = parseFloat(nodeEl.style.left) || 0;
         origT = parseFloat(nodeEl.style.top) || 0;
         nodeEl.setPointerCapture(e.pointerId);
@@ -432,18 +461,25 @@
       renderInspector();
       drawWires();
     }
-    document.querySelectorAll('.tpl-btn[data-tpl]').forEach((b) => {
-      b.onclick = () => applyTemplate(b.dataset.tpl);
-    });
+    document.querySelectorAll('.tpl-btn[data-tpl]').forEach((b) => { b.onclick = () => applyTemplate(b.dataset.tpl); });
     $('btn-reset-layout').onclick = () => {
-      $('node-input').style.left = '48px'; $('node-input').style.top = '120px';
-      $('node-analyze').style.left = '360px'; $('node-analyze').style.top = '95px';
-      $('node-generate').style.left = '675px'; $('node-generate').style.top = '95px';
-      $('node-drive').style.left = '360px'; $('node-drive').style.top = '370px';
+      $('node-input').style.left = '32px'; $('node-input').style.top = '115px';
+      $('node-analyze').style.left = '325px'; $('node-analyze').style.top = '90px';
+      $('node-generate').style.left = '620px'; $('node-generate').style.top = '90px';
+      $('node-drive').style.left = '325px'; $('node-drive').style.top = '365px';
       drawWires();
     };
 
-    // Inspector UI per selected node
+    function updateNodeInputPreview() {
+      const body = $('body-input');
+      body.innerHTML = `
+        <div class="node-meta">${state.input.imageName ? `🖼️ ${state.input.imageName}` : '📝 文字输入模式'}</div>
+        <div class="node-snippet">${state.input.prompt || '（未输入提示词）'}</div>
+        ${state.input.imageDataUrl ? `<img class="node-thumb" src="${state.input.imageDataUrl}" alt="input" />` : ''}
+      `;
+      drawWires();
+    }
+
     function renderInspector() {
       const box = $('inspector');
       const id = state.selectedNode;
@@ -452,18 +488,20 @@
         box.innerHTML = `
           <div class="sec-title"><span>📥 节点 1：图像 / 文字输入</span></div>
           <div class="card">
-            <label class="label">上传参考图像（可选，用于多模态视觉分析）</label>
+            <label class="label">上传参考图像（可选，传给 Colab 多模态模型分析）</label>
             <input type="file" id="ins-file" accept="image/*" style="display:none;" />
             <div class="dropzone" id="ins-drop">
               ${state.input.imageDataUrl
                 ? `<img src="${state.input.imageDataUrl}" style="max-width:100%;max-height:150px;border-radius:8px;" /><div style="margin-top:6px;">${state.input.imageName}（点击更换）</div>`
-                : '🖼️ 点击选择图片（支持 PNG / JPG / WEBP）'}
+                : '🖼️ 点击选择图片（PNG / JPG / WEBP）'}
             </div>
             ${state.input.imageDataUrl ? `<button class="btn btn-danger" id="ins-clear-img" style="width:100%;justify-content:center;margin-top:8px;">移除已上传图片</button>` : ''}
-
             <label class="label">文字指令 / 提示词</label>
             <textarea class="textarea" id="ins-prompt" rows="5">${state.input.prompt}</textarea>
-            <button class="btn btn-primary" id="ins-run-from-input" style="width:100%;justify-content:center;margin-top:12px;">▶ 立即运行工作流</button>
+            <button class="btn btn-primary" id="ins-run-all" style="width:100%;justify-content:center;margin-top:12px;">▶ 一键运行全流程</button>
+          </div>
+          <div class="card" style="font-size:11px;color:var(--muted);line-height:1.6;">
+            <b style="color:#e2e8f0;">Colab GPU 状态：</b>${state.colabStatus.statusMessage || '等待自动配对...'}
           </div>
         `;
         $('ins-drop').onclick = () => $('ins-file').click();
@@ -481,40 +519,49 @@
         };
         if ($('ins-clear-img')) {
           $('ins-clear-img').onclick = () => {
-            state.input.imageDataUrl = '';
-            state.input.imageName = '';
-            updateNodeInputPreview();
-            renderInspector();
+            state.input.imageDataUrl = ''; state.input.imageName = '';
+            updateNodeInputPreview(); renderInspector();
           };
         }
-        $('ins-prompt').oninput = (e) => {
-          state.input.prompt = e.target.value;
-          updateNodeInputPreview();
-        };
-        $('ins-run-from-input').onclick = runFullPipeline;
+        $('ins-prompt').oninput = (e) => { state.input.prompt = e.target.value; updateNodeInputPreview(); };
+        $('ins-run-all').onclick = runFullPipeline;
       } else if (id === 'analyze') {
         box.innerHTML = `
           <div class="sec-title">
-            <span>🧠 节点 2：多模态分析</span>
-            <button class="btn btn-cyan" id="ins-run-analyze" style="padding:4px 10px;">▶ 仅运行此节点</button>
+            <span>🧠 节点 2：Colab 多模态分析</span>
+            <button class="btn btn-cyan" id="ins-run-analyze" style="padding:4px 10px;">▶ 仅运行分析</button>
           </div>
           <div class="card">
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
               <input type="checkbox" id="ins-an-en" ${state.analyze.enabled ? 'checked' : ''} /> 启用此节点
             </label>
-            <label class="label">Hugging Face 多模态模型</label>
+            <label class="label">Colab GPU 量化 GGUF 模型（llama.cpp 运行，缓存存网盘）</label>
             <select class="select" id="ins-an-model">
-              <option value="Qwen/Qwen2.5-VL-7B-Instruct" ${state.analyze.model === 'Qwen/Qwen2.5-VL-7B-Instruct' ? 'selected' : ''}>Qwen2.5-VL 7B Instruct（极速推荐）</option>
-              <option value="Qwen/Qwen2.5-VL-72B-Instruct" ${state.analyze.model === 'Qwen/Qwen2.5-VL-72B-Instruct' ? 'selected' : ''}>Qwen2.5-VL 72B Instruct（旗舰精度）</option>
-              <option value="google/gemma-3-27b-it" ${state.analyze.model === 'google/gemma-3-27b-it' ? 'selected' : ''}>Google Gemma 3 27B IT（多模态）</option>
-              <option value="meta-llama/Llama-3.2-11B-Vision-Instruct" ${state.analyze.model === 'meta-llama/Llama-3.2-11B-Vision-Instruct' ? 'selected' : ''}>Llama 3.2 11B Vision Instruct</option>
+              <option value="unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M" ${state.analyze.model.includes('Qwen2.5-VL') ? 'selected' : ''}>Qwen2.5-VL 7B · Q4_K_M（T4 极速）</option>
+              <option value="unsloth/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M" ${state.analyze.model.includes('Qwen3-VL') ? 'selected' : ''}>Qwen3-VL 8B · Q4_K_M（最新多模态）</option>
+              <option value="unsloth/gemma-3-12b-it-GGUF:Q4_K_M" ${state.analyze.model.includes('gemma-3') ? 'selected' : ''}>Gemma 3 12B · Q4_K_M</option>
+              <option value="unsloth/MiniCPM-V-2_6-gguf:Q4_K_M" ${state.analyze.model.includes('MiniCPM') ? 'selected' : ''}>MiniCPM-V 2.6 · Q4_K_M（轻量 OCR）</option>
             </select>
-            <label class="label">或填写任意自定义 HF 仓库 ID</label>
-            <input class="input" id="ins-an-custom" value="${state.analyze.customModel}" placeholder="留空则使用上方下拉选择" />
+            <label class="label">或填写任意自定义 HF GGUF 仓库（org/repo:Q4_K_M）</label>
+            <input class="input" id="ins-an-custom" value="${state.analyze.customModel}" placeholder="留空使用上方预设" />
+            <div class="row">
+              <div style="flex:1;"><label class="label">上下文</label><input class="input" id="ins-ctx" type="number" value="${state.analyze.ctxSize}" /></div>
+              <div style="flex:1;"><label class="label">KV 量化</label>
+                <select class="select" id="ins-kv">
+                  <option value="q8_0" ${state.analyze.kvQuant === 'q8_0' ? 'selected' : ''}>q8_0</option>
+                  <option value="q4_0" ${state.analyze.kvQuant === 'q4_0' ? 'selected' : ''}>q4_0</option>
+                  <option value="f16" ${state.analyze.kvQuant === 'f16' ? 'selected' : ''}>f16</option>
+                </select>
+              </div>
+            </div>
+            <div class="row" style="margin-top:12px;">
+              <button class="btn btn-primary" id="ins-load-gguf" style="flex:1;justify-content:center;">🚀 在 Colab GPU 加载模型</button>
+              <button class="btn btn-danger" id="ins-unload-gpu" title="释放显存">🧹</button>
+            </div>
           </div>
           <div class="card">
             <div style="font-size:12px;font-weight:700;margin-bottom:8px;">分析结果输出</div>
-            <div class="result-box">${state.analyze.resultText || '尚未运行。点击顶部「▶ 一键运行全流程」或「▶ 仅运行此节点」。'}</div>
+            <div class="result-box">${state.analyze.resultText || '尚未运行分析。'}</div>
           </div>
         `;
         $('ins-an-en').onchange = (e) => {
@@ -529,29 +576,48 @@
           state.analyze.customModel = e.target.value.trim();
           $('meta-analyze').textContent = state.analyze.customModel || state.analyze.model;
         };
+        $('ins-ctx').oninput = (e) => { state.analyze.ctxSize = Number(e.target.value) || 8192; };
+        $('ins-kv').onchange = (e) => { state.analyze.kvQuant = e.target.value; };
+        $('ins-load-gguf').onclick = async () => {
+          const model = state.analyze.customModel || state.analyze.model;
+          showToast(`⏳ 正在通知 Colab GPU 加载 ${model}...`);
+          const r = await fetch('/api/v1/models/load', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Studio-UI': '1' },
+            body: JSON.stringify({ model, ctxSize: state.analyze.ctxSize, kvQuant: state.analyze.kvQuant, flashAttn: true }),
+          });
+          const d = await r.json();
+          showToast(r.ok ? `🚀 Colab 正在加载 ${model}（权重自动缓存于 Google Drive）` : `❌ ${d.error}`);
+          refreshColabStatus();
+        };
+        $('ins-unload-gpu').onclick = async () => {
+          await fetch('/api/v1/models/unload', { method: 'POST', headers: { 'X-Studio-UI': '1' } });
+          showToast('🧹 已通知 Colab 释放 GPU 显存');
+          refreshColabStatus();
+        };
         $('ins-run-analyze').onclick = runAnalyzeNode;
       } else if (id === 'generate') {
         box.innerHTML = `
           <div class="sec-title">
-            <span>🎨 节点 3：图像生成</span>
-            <button class="btn btn-cyan" id="ins-run-gen" style="padding:4px 10px;">▶ 仅运行此节点</button>
+            <span>🎨 节点 3：Colab 图像生成</span>
+            <button class="btn btn-cyan" id="ins-run-gen" style="padding:4px 10px;">▶ 仅运行生图</button>
           </div>
           <div class="card">
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
               <input type="checkbox" id="ins-gen-en" ${state.generate.enabled ? 'checked' : ''} /> 启用此节点
             </label>
-            <label class="label">Hugging Face 生图模型</label>
+            <label class="label">Colab GPU 生图模型（Diffusers 运行，权重缓存在网盘）</label>
             <select class="select" id="ins-gen-model">
-              <option value="black-forest-labs/FLUX.1-schnell" ${state.generate.model === 'black-forest-labs/FLUX.1-schnell' ? 'selected' : ''}>FLUX.1-schnell（4 步极速）</option>
-              <option value="black-forest-labs/FLUX.1-dev" ${state.generate.model === 'black-forest-labs/FLUX.1-dev' ? 'selected' : ''}>FLUX.1-dev（高画质）</option>
-              <option value="stabilityai/stable-diffusion-3.5-large" ${state.generate.model === 'stabilityai/stable-diffusion-3.5-large' ? 'selected' : ''}>Stable Diffusion 3.5 Large</option>
+              <option value="stabilityai/sdxl-turbo" ${state.generate.model === 'stabilityai/sdxl-turbo' ? 'selected' : ''}>SDXL-Turbo（4 步秒出，T4 推荐）</option>
+              <option value="black-forest-labs/FLUX.1-schnell" ${state.generate.model === 'black-forest-labs/FLUX.1-schnell' ? 'selected' : ''}>FLUX.1-schnell（适合 L4 / A100）</option>
+              <option value="segmind/SSD-1B" ${state.generate.model === 'segmind/SSD-1B' ? 'selected' : ''}>Segmind SSD-1B（轻量极速）</option>
             </select>
             <label class="label">自定义 HF 生图模型（可选）</label>
             <input class="input" id="ins-gen-custom" value="${state.generate.customModel}" placeholder="留空使用上方预设" />
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:10px;">
               <input type="checkbox" id="ins-gen-use-an" ${state.generate.useAnalyzedPrompt ? 'checked' : ''} /> 自动使用节点 2 提炼的英文 Prompt
             </label>
-            <label class="label">手动提示词（未启用节点 2 或取消勾选时生效）</label>
+            <label class="label">手动提示词</label>
             <textarea class="textarea" id="ins-gen-prompt" rows="3">${state.generate.manualPrompt}</textarea>
             <div class="row">
               <div style="flex:1;"><label class="label">宽</label><input class="input" id="ins-w" type="number" value="${state.generate.width}" /></div>
@@ -580,8 +646,8 @@
         };
         $('ins-gen-use-an').onchange = (e) => { state.generate.useAnalyzedPrompt = e.target.checked; };
         $('ins-gen-prompt').oninput = (e) => { state.generate.manualPrompt = e.target.value; };
-        $('ins-w').oninput = (e) => { state.generate.width = Number(e.target.value) || 1024; };
-        $('ins-h').oninput = (e) => { state.generate.height = Number(e.target.value) || 1024; };
+        $('ins-w').oninput = (e) => { state.generate.width = Number(e.target.value) || 512; };
+        $('ins-h').oninput = (e) => { state.generate.height = Number(e.target.value) || 512; };
         $('ins-steps').oninput = (e) => { state.generate.steps = Number(e.target.value) || 4; };
         $('ins-run-gen').onclick = runGenerateNode;
       } else if (id === 'drive') {
@@ -595,14 +661,14 @@
               云盘状态：${state.googleAccessToken ? `<b style="color:#86efac;">✅ 已授权 (${state.googleUser?.email})</b>` : '<b style="color:#fca5a5;">未登录 Google 云盘</b>'}
             </div>
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:6px;">
-              <input type="checkbox" id="ins-dr-rep" ${state.drive.autoSaveReport ? 'checked' : ''} /> 自动保存分析报告 (.md) 到云盘
+              <input type="checkbox" id="ins-dr-rep" ${state.drive.autoSaveReport ? 'checked' : ''} /> 自动保存分析报告 (.md)
             </label>
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:6px;">
-              <input type="checkbox" id="ins-dr-img" ${state.drive.autoSaveImage ? 'checked' : ''} /> 自动保存生成图像 (.png) 到云盘
+              <input type="checkbox" id="ins-dr-img" ${state.drive.autoSaveImage ? 'checked' : ''} /> 自动保存生成图像 (.png)
             </label>
           </div>
           <div class="card">
-            <div style="font-size:12px;font-weight:700;margin-bottom:8px;">本次已归档文件</div>
+            <div style="font-size:12px;font-weight:700;margin-bottom:8px;">已归档文件</div>
             ${state.drive.savedFiles.length
               ? state.drive.savedFiles.map((f) => `<div style="margin-bottom:6px;"><a href="${f.webViewLink}" target="_blank" style="color:var(--cyan);font-size:12px;">📄 ${f.name} ↗</a></div>`).join('')
               : '<div style="font-size:12px;color:var(--muted);">暂无归档记录。</div>'}
@@ -614,38 +680,24 @@
       }
     }
 
-    function updateNodeInputPreview() {
-      const body = $('body-input');
-      body.innerHTML = `
-        <div class="node-meta">${state.input.imageName ? `🖼️ ${state.input.imageName}` : '📝 纯文字输入模式'}</div>
-        <div class="node-snippet">${state.input.prompt || '（未输入提示词）'}</div>
-        ${state.input.imageDataUrl ? `<img class="node-thumb" src="${state.input.imageDataUrl}" alt="input" />` : ''}
-      `;
-      drawWires();
-    }
-
-    // Pipeline Execution
+    // Pipeline Execution (Colab GPU Powered)
     async function runAnalyzeNode() {
       if (!state.analyze.enabled) return true;
-      setBadge('analyze', 'running', '分析中...');
+      setBadge('analyze', 'running', 'Colab 推理中...');
       drawWires('input->analyze');
       try {
-        const model = state.analyze.customModel || state.analyze.model;
-        const r = await fetch('/api/pipeline/analyze', {
+        const r = await fetch('/api/v1/analyze', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Studio-UI': '1' },
           body: JSON.stringify({
-            model,
             prompt: state.input.prompt,
-            imageDataUrl: state.input.imageDataUrl,
-            temperature: state.analyze.temperature,
+            imageBase64: state.input.imageDataUrl,
           }),
         });
         const d = await r.json();
         if (!r.ok) {
-          setBadge('analyze', 'error', '失败');
+          setBadge('analyze', 'error', '未就绪');
           showToast(`❌ ${d.error}`);
-          if (r.status === 401) $('hf-modal').style.display = 'flex';
           return false;
         }
         state.analyze.resultText = d.analysis || '';
@@ -657,7 +709,7 @@
         drawWires();
         return true;
       } catch (err) {
-        setBadge('analyze', 'error', '网络错误');
+        setBadge('analyze', 'error', '错误');
         showToast(`❌ ${err.message}`);
         return false;
       }
@@ -665,31 +717,23 @@
 
     async function runGenerateNode() {
       if (!state.generate.enabled) return true;
-      setBadge('generate', 'running', '生图中...');
+      setBadge('generate', 'running', 'Colab 生图中...');
       drawWires('analyze->generate');
       try {
         const model = state.generate.customModel || state.generate.model;
         const prompt =
           state.generate.useAnalyzedPrompt && (state.analyze.extractedPrompt || state.analyze.resultText)
-            ? state.analyze.extractedPrompt || state.analyze.resultText.slice(0, 500)
+            ? state.analyze.extractedPrompt || state.analyze.resultText.slice(0, 400)
             : state.generate.manualPrompt || state.input.prompt;
-
-        const r = await fetch('/api/pipeline/generate', {
+        const r = await fetch('/api/v1/generate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            prompt,
-            width: state.generate.width,
-            height: state.generate.height,
-            steps: state.generate.steps,
-          }),
+          headers: { 'Content-Type': 'application/json', 'X-Studio-UI': '1' },
+          body: JSON.stringify({ model, prompt, width: state.generate.width, height: state.generate.height, steps: state.generate.steps }),
         });
         const d = await r.json();
         if (!r.ok) {
-          setBadge('generate', 'error', '失败');
+          setBadge('generate', 'error', '未就绪');
           showToast(`❌ ${d.error}`);
-          if (r.status === 401) $('hf-modal').style.display = 'flex';
           return false;
         }
         state.generate.imageDataUrl = d.imageDataUrl;
@@ -700,7 +744,7 @@
         drawWires();
         return true;
       } catch (err) {
-        setBadge('generate', 'error', '网络错误');
+        setBadge('generate', 'error', '错误');
         showToast(`❌ ${err.message}`);
         return false;
       }
@@ -711,56 +755,40 @@
         setBadge('drive', '', '未登录云盘');
         return true;
       }
-      setBadge('drive', 'running', '上传中...');
+      setBadge('drive', 'running', '归档中...');
       drawWires('generate->drive');
       try {
         const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         if (state.drive.autoSaveReport && state.analyze.resultText) {
           const r = await fetch('/api/drive/save', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Google-Access-Token': state.googleAccessToken,
-            },
+            headers: { 'Content-Type': 'application/json', 'X-Google-Access-Token': state.googleAccessToken },
             body: JSON.stringify({
               filename: `analysis_${ts}.md`,
               mimeType: 'text/markdown; charset=utf-8',
-              textContent: `# AI Cloud Studio 分析报告\n\n## 输入\n${state.input.prompt}\n\n## 分析结果\n${state.analyze.resultText}\n`,
+              textContent: `# AI Cloud Studio 分析报告\n\n## 输入\n${state.input.prompt}\n\n## Colab GPU 分析结果\n${state.analyze.resultText}\n`,
             }),
           });
-          if (r.ok) {
-            const d = await r.json();
-            state.drive.savedFiles.unshift(d.file);
-          }
+          if (r.ok) state.drive.savedFiles.unshift((await r.json()).file);
         }
         if (state.drive.autoSaveImage && state.generate.imageDataUrl) {
           const [meta, b64] = state.generate.imageDataUrl.split(',');
           const mime = (meta.match(/data:(.*?);/) || [])[1] || 'image/png';
           const r = await fetch('/api/drive/save', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Google-Access-Token': state.googleAccessToken,
-            },
-            body: JSON.stringify({
-              filename: `generated_${ts}.png`,
-              mimeType: mime,
-              contentBase64: b64,
-            }),
+            headers: { 'Content-Type': 'application/json', 'X-Google-Access-Token': state.googleAccessToken },
+            body: JSON.stringify({ filename: `generated_${ts}.png`, mimeType: mime, contentBase64: b64 }),
           });
-          if (r.ok) {
-            const d = await r.json();
-            state.drive.savedFiles.unshift(d.file);
-          }
+          if (r.ok) state.drive.savedFiles.unshift((await r.json()).file);
         }
         setBadge('drive', 'done', `已归档 (${state.drive.savedFiles.length})`);
-        $('preview-drive').textContent = `✅ 已同步 ${state.drive.savedFiles.length} 个文件至 Google Drive / AI_Cloud_Studio`;
+        $('preview-drive').textContent = `✅ 已同步 ${state.drive.savedFiles.length} 个文件至 Google Drive`;
         renderInspector();
         drawWires();
         return true;
       } catch (err) {
-        setBadge('drive', 'error', '归档失败');
-        showToast(`❌ 云盘归档失败：${err.message}`);
+        setBadge('drive', 'error', '失败');
+        showToast(`❌ ${err.message}`);
         return false;
       }
     }
@@ -768,7 +796,7 @@
     async function runFullPipeline() {
       const btn = $('btn-run-all');
       btn.disabled = true;
-      btn.textContent = '⏳ 工作流运行中...';
+      btn.textContent = '⏳ Colab 推理中...';
       try {
         const ok1 = await runAnalyzeNode();
         if (ok1) {
@@ -783,7 +811,7 @@
     }
     $('btn-run-all').onclick = runFullPipeline;
 
-    // Navigation tabs
+    // Navigation Tabs
     document.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
@@ -791,46 +819,125 @@
         btn.classList.add('active');
         $(`view-${btn.dataset.view}`).classList.add('active');
         if (btn.dataset.view === 'drive') loadDriveFiles();
-        else setTimeout(() => drawWires(), 30);
+        if (btn.dataset.view === 'api') loadApiDocs();
+        if (btn.dataset.view === 'canvas') setTimeout(() => drawWires(), 30);
       };
     });
 
-    // HF Token Modal
-    async function checkHfToken() {
+    // Colab Status Polling
+    async function refreshColabStatus() {
       try {
-        const d = await (await fetch('/api/settings/hf-token')).json();
-        state.hfConfigured = Boolean(d.configured);
-        $('btn-hf-modal').textContent = state.hfConfigured ? '🟢 HF 推理已就绪' : '🔑 配置 HF Token';
+        const st = await (await fetch('/api/v1/status')).json();
+        state.colabStatus = st;
+        const pill = $('gpu-pill');
+        if (st.connected && st.gpu?.available) {
+          pill.className = 'gpu-pill online';
+          pill.textContent = `🟢 Colab ${st.gpu.name.replace('NVIDIA ', '')} · ${st.gpu.vramUsedGb}/${st.gpu.vramTotalGb}GB`;
+        } else {
+          pill.className = 'gpu-pill';
+          pill.textContent = '⚪ 等待 Colab GPU 上线';
+        }
       } catch {}
     }
-    $('btn-hf-modal').onclick = () => { $('hf-modal').style.display = 'flex'; };
-    $('btn-close-hf').onclick = () => { $('hf-modal').style.display = 'none'; };
-    $('hf-modal').onclick = (e) => { if (e.target === $('hf-modal')) $('hf-modal').style.display = 'none'; };
-    $('btn-save-hf').onclick = async () => {
-      const token = $('hf-token-input').value.trim();
-      await fetch('/api/settings/hf-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      });
-      $('hf-token-input').value = '';
-      $('hf-modal').style.display = 'none';
-      await checkHfToken();
-      showToast('✅ Hugging Face Token 已保存，现在可直接运行工作流！');
-    };
-    $('btn-clear-hf').onclick = async () => {
-      await fetch('/api/settings/hf-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: '' }),
-      });
-      $('hf-modal').style.display = 'none';
-      await checkHfToken();
-      showToast('已清除 HF Token');
+    refreshColabStatus();
+    setInterval(() => { if (!document.hidden) refreshColabStatus(); }, 6000);
+
+    // Public API Docs & Online Tester
+    const TESTER_SAMPLES = {
+      'GET:/api/v1/status': '',
+      'POST:/api/v1/models/load': JSON.stringify({ model: 'unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M', ctxSize: 8192, kvQuant: 'q8_0', flashAttn: true }, null, 2),
+      'POST:/api/v1/analyze': JSON.stringify({ prompt: '请用三句话介绍量化模型 GGUF 的优势。', temperature: 0.6, maxTokens: 512 }, null, 2),
+      'POST:/api/v1/generate': JSON.stringify({ prompt: 'cinematic neon cyberpunk street at night, 8k', model: 'stabilityai/sdxl-turbo', width: 512, height: 512, steps: 4 }, null, 2),
+      'POST:/api/v1/pipeline/run': JSON.stringify({ prompt: '构思一幅赛博朋克雨夜樱花街道画面并生成英文 Prompt', runAnalyze: true, runGenerate: true, generateModel: 'stabilityai/sdxl-turbo', width: 512, height: 512, steps: 4 }, null, 2),
+      'POST:/v1/chat/completions': JSON.stringify({ model: 'colab-gguf', messages: [{ role: 'user', content: '你好，请做个简短自我介绍。' }], temperature: 0.6 }, null, 2),
     };
 
-    // Google Sign-In + Direct Google Drive OAuth (drive.file scope)
+    $('tester-endpoint').onchange = () => {
+      $('tester-body').value = TESTER_SAMPLES[$('tester-endpoint').value] || '';
+    };
+    $('tester-body').value = TESTER_SAMPLES[$('tester-endpoint').value];
+
+    async function loadApiDocs() {
+      $('api-base-url').value = BASE_URL;
+      $('openai-base-url').textContent = `${BASE_URL}/v1`;
+      try {
+        const [keyRes, schemaRes] = await Promise.all([
+          fetch('/api/v1/api-key'),
+          fetch('/api/v1/schema'),
+        ]);
+        const keyData = await keyRes.json();
+        const schema = await schemaRes.json();
+        state.apiKey = keyData.apiKey || '';
+        $('api-key-val').value = state.apiKey;
+        $('api-docs-list').innerHTML = (schema.endpoints || []).map((ep) => `
+          <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:#0e131e;">
+            <div class="row" style="justify-content:space-between;">
+              <div class="row">
+                <span class="method-tag ${ep.method === 'GET' ? 'method-get' : ''}">${ep.method}</span>
+                <code style="font-size:12px;color:#e2e8f0;font-weight:700;">${ep.path}</code>
+              </div>
+              <span style="font-size:11px;color:var(--muted);">${ep.description}</span>
+            </div>
+            ${ep.input ? `<div style="font-size:11px;color:var(--muted);margin-top:8px;">Input JSON:</div><pre class="code">${JSON.stringify(ep.input, null, 2)}</pre>` : ''}
+            <div style="font-size:11px;color:var(--muted);margin-top:8px;">Output JSON:</div>
+            <pre class="code" style="color:#86efac;">${JSON.stringify(ep.output, null, 2)}</pre>
+          </div>
+        `).join('');
+      } catch {}
+    }
+
+    $('btn-copy-key').onclick = () => {
+      navigator.clipboard?.writeText($('api-key-val').value);
+      showToast('✅ API Key 已复制');
+    };
+    $('btn-rotate-key').onclick = async () => {
+      const d = await (await fetch('/api/v1/api-key/rotate', { method: 'POST' })).json();
+      state.apiKey = d.apiKey;
+      $('api-key-val').value = d.apiKey;
+      showToast('🔄 API Key 已重置');
+    };
+    $('btn-open-schema').onclick = () => window.open('/api/v1/schema', '_blank');
+
+    $('btn-test-api').onclick = async () => {
+      const [method, path] = $('tester-endpoint').value.split(':');
+      $('tester-output').textContent = '⏳ 正在请求接口...';
+      try {
+        const init = {
+          method,
+          headers: { Authorization: `Bearer ${state.apiKey}`, 'Content-Type': 'application/json' },
+        };
+        if (method === 'POST') init.body = $('tester-body').value || '{}';
+        const r = await fetch(path, init);
+        const text = await r.text();
+        try {
+          $('tester-output').textContent = `HTTP ${r.status}\n` + JSON.stringify(JSON.parse(text), null, 2);
+        } catch {
+          $('tester-output').textContent = `HTTP ${r.status}\n` + text;
+        }
+      } catch (err) {
+        $('tester-output').textContent = `Error: ${err.message}`;
+      }
+    };
+
+    // Google Sign-In + Auto-Pair Colab + Direct Google Drive OAuth
     let fbAuth = null, fbProvider = null, fbSignIn = null, fbCredFromRes = null;
+    async function discoverColab(user) {
+      if (!user) return;
+      try {
+        const idToken = await user.getIdToken();
+        const r = await fetch('/api/cloud/colab/discover?autoconnect=1', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (d.autoConnected) {
+            showToast('✅ 已自动发现并连接你的 Colab GPU 推理节点！');
+            refreshColabStatus();
+          }
+        }
+      } catch {}
+    }
+
     async function initFirebase() {
       if (fbAuth) return true;
       try {
@@ -847,10 +954,11 @@
         fbCredFromRes = authMod.GoogleAuthProvider.credentialFromResult;
         authMod.onAuthStateChanged(fbAuth, (u) => {
           state.googleUser = u;
-          if (u && state.googleAccessToken) {
-            $('btn-google-auth').textContent = `🟢 ${u.email.split('@')[0]} · 云盘已连`;
-          } else if (u) {
-            $('btn-google-auth').textContent = `👤 ${u.email.split('@')[0]}（点此授权云盘）`;
+          if (u) {
+            $('btn-google-auth').textContent = state.googleAccessToken
+              ? `🟢 ${u.email.split('@')[0]} · 云盘已连`
+              : `👤 ${u.email.split('@')[0]}（点此授权云盘）`;
+            discoverColab(u);
           }
         });
         return true;
@@ -863,14 +971,13 @@
       const ok = await initFirebase();
       if (!ok) return showToast('❌ Google 登录初始化失败');
       try {
-        const result = await fbSignIn(fbAuth, fbProvider);
-        const cred = fbCredFromRes(result);
-        state.googleUser = result.user;
+        const res = await fbSignIn(fbAuth, fbProvider);
+        const cred = fbCredFromRes(res);
+        state.googleUser = res.user;
         state.googleAccessToken = cred?.accessToken || '';
-        $('btn-google-auth').textContent = state.googleAccessToken
-          ? `🟢 ${result.user.email.split('@')[0]} · 云盘已连`
-          : `👤 ${result.user.email.split('@')[0]}`;
-        showToast('✅ Google 账号登录成功，Google Drive 云盘已自动挂载！');
+        $('btn-google-auth').textContent = `🟢 ${res.user.email.split('@')[0]} · 云盘已连`;
+        showToast('✅ 登录成功，Google Drive 云盘与 Colab 自动配对已开启！');
+        discoverColab(res.user);
         renderInspector();
       } catch (err) {
         if (err?.code !== 'auth/popup-closed-by-user') showToast(`❌ 登录失败：${err.message}`);
@@ -880,23 +987,15 @@
     async function loadDriveFiles() {
       const grid = $('drive-files-grid');
       if (!state.googleAccessToken) {
-        grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">请先点击右上角「👤 Google 登录 & 云盘」一键授权访问你的 Google Drive。</div>';
+        grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">请先点击右上角「👤 Google 登录 & 云盘」授权后查看云盘文件。</div>';
         return;
       }
       grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">⏳ 正在读取 Google Drive / AI_Cloud_Studio ...</div>';
       try {
-        const r = await fetch('/api/drive/files', {
-          headers: { 'X-Google-Access-Token': state.googleAccessToken },
-        });
+        const r = await fetch('/api/drive/files', { headers: { 'X-Google-Access-Token': state.googleAccessToken } });
         const d = await r.json();
-        if (!r.ok) {
-          grid.innerHTML = `<div style="color:#fda4af;">❌ ${d.error}</div>`;
-          return;
-        }
-        if (!d.files?.length) {
-          grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">Google Drive / AI_Cloud_Studio 暂无文件，运行一次工作流后会自动保存到这里。</div>';
-          return;
-        }
+        if (!r.ok) { grid.innerHTML = `<div style="color:#fda4af;">❌ ${d.error}</div>`; return; }
+        if (!d.files?.length) { grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">Google Drive / AI_Cloud_Studio 暂无文件。</div>'; return; }
         grid.innerHTML = d.files.map((f) => `
           <div class="drive-item">
             ${f.thumbnailLink ? `<img src="${f.thumbnailLink}" alt="${f.name}" />` : '<div style="height:140px;display:flex;align-items:center;justify-content:center;background:#0b0e14;border-radius:8px;font-size:28px;">📄</div>'}
@@ -914,7 +1013,6 @@
     $('btn-refresh-drive').onclick = loadDriveFiles;
 
     // Boot
-    checkHfToken();
     initFirebase();
     renderInspector();
     window.addEventListener('resize', () => drawWires());

@@ -700,7 +700,6 @@ app.get('/', (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(STUDIO_WEB_DIR, 'index.html'));
 });
-app.get('/comfy/', (_req, res) => res.redirect(302, '/comfy'));
 app.get('/comfy', (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(FRONTEND_DIR, 'index.html'));

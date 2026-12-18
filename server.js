@@ -619,6 +619,48 @@ async function handleComfyApi(req, res) {
   return res.json({});
 }
 
+// Unified AI Cloud Studio backend API (/api/studio/*) -> proxies to Colab studio_worker.py when connected
+app.all('/api/studio/*', async (req, res) => {
+  const backend = getBackendUrl(req);
+  if (backend) {
+    if (req.path === '/api/studio/status') {
+      try {
+        const upstream = await fetch(`${backend}${req.originalUrl}`, { signal: AbortSignal.timeout(6000) });
+        const data = await upstream.json();
+        return res.status(upstream.status).json({ ...data, connected: true, backendUrl: backend });
+      } catch (err) {
+        return res.json({
+          connected: false,
+          engine: 'idle',
+          statusMessage: `后端连接中断 (${err.message})`,
+          gpu: { available: false, name: '连接中断', vramUsedGb: 0, vramTotalGb: 0, vramPercent: 0, utilPercent: 0, tempC: 0 },
+        });
+      }
+    }
+    const handled = await proxyToColab(req, res, req.originalUrl);
+    if (handled) return;
+  }
+
+  if (req.path === '/api/studio/status') {
+    return res.json({
+      connected: false,
+      engine: 'idle',
+      activeModel: '',
+      statusMessage: '尚未连接 GPU 后端 — 点击右上角「⚡ 连接算力后端」一键接入。',
+      gpu: { available: false, name: '未连接后端', vramUsedGb: 0, vramTotalGb: 0, vramPercent: 0, utilPercent: 0, tempC: 0 },
+      ram: { usedGb: 0, totalGb: 0, percent: 0 },
+      driveMounted: false,
+      driveDisk: null,
+    });
+  }
+  if (req.path === '/api/studio/drive/inventory') {
+    return res.json({ driveMounted: false, driveRoot: '', models: [], outputs: [], downloads: [] });
+  }
+  return res.status(400).json({
+    error: '请先点击右上角「⚡ 连接算力后端」启动并配对你的 Colab GPU 节点（挂载 Google Drive 后即可运行）。',
+  });
+});
+
 // Route ALL /api/*, /internal/*, and standard root ComfyUI API paths cleanly (NEVER fall through to index.html!)
 app.all('/api/*', handleComfyApi);
 app.all('/internal/*', handleComfyApi);
@@ -652,9 +694,22 @@ for (const rootApi of [
   app.all(rootApi, handleComfyApi);
 }
 
-// Serve 100% official ComfyUI_frontend static bundle with strong caching
+// Primary Website: AI Cloud Studio (Multimodal llama.cpp + ComfyUI + Google Drive)
+const STUDIO_WEB_DIR = path.join(__dirname, 'studio_web');
+app.get('/', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(STUDIO_WEB_DIR, 'index.html'));
+});
+app.get('/comfy/', (_req, res) => res.redirect(302, '/comfy'));
+app.get('/comfy', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(FRONTEND_DIR, 'index.html'));
+});
+
+// Serve 100% official ComfyUI_frontend static bundle with strong caching (index: false so / serves Studio)
 app.use(
   express.static(FRONTEND_DIR, {
+    index: false,
     maxAge: '1d',
     setHeaders(res, filePath) {
       if (filePath.endsWith('index.html') || filePath.endsWith('cloud_gateway.js')) {
@@ -665,7 +720,8 @@ app.use(
 );
 
 app.get('*', (_req, res) => {
-  res.sendFile(path.join(FRONTEND_DIR, 'index.html'));
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(STUDIO_WEB_DIR, 'index.html'));
 });
 
 const server = http.createServer(app);

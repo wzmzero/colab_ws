@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """
-AI Cloud Studio — Unified GPU & Google Drive Backend Worker
-Runs on Google Colab (or any Linux GPU host) with Google Drive mounted.
-Manages BOTH:
-  1. llama.cpp (llama-server CUDA) for Hugging Face GGUF multimodal (Image + Text) analysis
-  2. ComfyUI (with ComfyUI-GGUF + symlinked Google Drive models) for Image/Video generation
-All model caches (LLAMA_CACHE, HF_HOME, ComfyUI models) are strictly persisted to Google Drive.
+AI Cloud Studio — Colab L4 GPU Inference Worker
+- ONLY model weights are persisted on Google Drive (LLAMA_CACHE + HF_HOME).
+- Inputs & generated outputs (text, images, MP4 videos) are returned directly to the website/API
+  without cluttering Google Drive disk.
+- Exposes real-time model download/loading progress & live log tail via /api/studio/status.
+- Supports:
+  1. llama.cpp CUDA (Hugging Face GGUF multimodal Image + Text analysis)
+  2. Video & Image generation on Colab L4 GPU (MiniMax Video / LTX-Video / Wan2.1 / FLUX / SDXL-Turbo)
 """
 
 import asyncio
+import base64
 import glob
+import io
 import json
 import os
 import re
@@ -17,53 +21,85 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.request
-import uuid
-from aiohttp import web, ClientSession, WSMsgType
+from aiohttp import web, ClientSession
 
 DRIVE_ROOT = os.environ.get("AI_STUDIO_DRIVE_ROOT", "/content/drive/MyDrive/AI_Studio")
-COMFY_DIR = os.environ.get("COMFYUI_ROOT", "/content/ComfyUI")
+WEIGHTS_ROOT = os.path.join(DRIVE_ROOT, "weights")
 CLOUD_URL = os.environ.get("AI_STUDIO_CLOUD_URL", "https://comfyui-cloud-469876426166.us-east1.run.app")
 LLAMA_PORT = 8081
-COMFY_PORT = 8189
 WORKER_PORT = 8188
 
 STATE = {
-    "engine": "idle",  # idle | llama_starting | llama | comfy_starting | comfyui
+    "engine": "idle",  # idle | llama_starting | llama | generating
     "active_model": "",
-    "status_message": "就绪 — 可在网页端一键启动 llama.cpp 多模态模型或 ComfyUI",
+    "status_message": "就绪 — 仅权重存 Google Drive 磁盘，输入与输出直接呈现在网页",
     "llama_proc": None,
-    "comfy_proc": None,
     "llama_log": "/tmp/studio_llama.log",
-    "comfy_log": "/tmp/studio_comfy.log",
-    "downloads": {},
+    "gen_log": "/tmp/studio_gen.log",
+    "progress": {
+        "active": False,
+        "stage": "idle",
+        "percent": 0,
+        "model": "",
+        "detail": "",
+        "logTail": [],
+    },
+    "download_jobs": {},  # job_id -> { id, modelId, category, status, percent, downloadedMb, totalMb, detail, targetPath }
+    "_pipe": None,
+    "_pipe_model": "",
+    "_pipe_kind": "",
 }
 
 
-def ensure_drive_layout():
+def ensure_weights_only_drive():
+    """Mount/prepare ONLY categorized weight directories on Google Drive (never save inputs/outputs to Drive)."""
     if not os.path.exists(os.path.dirname(DRIVE_ROOT)):
         return False
-    for sub in [
-        "llama_cache",
-        "hf_cache/hub",
-        "bin",
-        "inputs",
-        "outputs",
-        "comfy_models/diffusion_models",
-        "comfy_models/unet",
-        "comfy_models/checkpoints",
-        "comfy_models/text_encoders",
-        "comfy_models/vae",
-        "comfy_models/loras",
-    ]:
-        os.makedirs(os.path.join(DRIVE_ROOT, sub), exist_ok=True)
-    os.environ["LLAMA_CACHE"] = os.path.join(DRIVE_ROOT, "llama_cache")
-    os.environ["HF_HOME"] = os.path.join(DRIVE_ROOT, "hf_cache")
-    os.environ["HUGGINGFACE_HUB_CACHE"] = os.path.join(DRIVE_ROOT, "hf_cache", "hub")
+    for sub in ["llama_cache", "hf_cache/hub", "bin", "vlm", "video", "image", "custom"]:
+        os.makedirs(os.path.join(WEIGHTS_ROOT, sub), exist_ok=True)
+    os.environ["LLAMA_CACHE"] = os.path.join(WEIGHTS_ROOT, "llama_cache")
+    os.environ["HF_HOME"] = os.path.join(WEIGHTS_ROOT, "hf_cache")
+    os.environ["HUGGINGFACE_HUB_CACHE"] = os.path.join(WEIGHTS_ROOT, "hf_cache", "hub")
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
     return True
+
+
+def _tail_log(path, max_lines=10):
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            lines = [ln.strip() for ln in f.read().replace("\r", "\n").splitlines() if ln.strip()]
+            return lines[-max_lines:]
+    except Exception:
+        return []
+
+
+def _parse_percent_from_lines(lines):
+    for ln in reversed(lines):
+        m = re.search(r"(\d{1,3})%", ln)
+        if m:
+            return min(100, max(0, int(m.group(1))))
+    return None
+
+
+def _update_progress(active, stage, model="", detail="", percent=None, log_path=None):
+    tail = _tail_log(log_path) if log_path else STATE["progress"].get("logTail", [])
+    if percent is None:
+        parsed = _parse_percent_from_lines(tail)
+        percent = parsed if parsed is not None else STATE["progress"].get("percent", 0)
+    STATE["progress"] = {
+        "active": active,
+        "stage": stage,
+        "percent": percent,
+        "model": model or STATE["active_model"],
+        "detail": detail,
+        "logTail": tail,
+    }
 
 
 def detect_gpu_stats():
@@ -137,6 +173,155 @@ def disk_stats(path):
         return None
 
 
+def _guess_weight_category(rel_path: str, name: str) -> str:
+    low = (rel_path + "/" + name).lower()
+    if rel_path.startswith("vlm/") or rel_path.startswith("llama_cache/") or any(k in low for k in ["qwen", "gemma", "llama", "minicpm", "vl", "instruct"]):
+        return "vlm"
+    if rel_path.startswith("video/") or any(k in low for k in ["minimax", "ltx", "wan", "video", "cogvideo", "hunyuan"]):
+        return "video"
+    if rel_path.startswith("image/") or any(k in low for k in ["flux", "sdxl", "ssd", "diffusion", "stable-diffusion"]):
+        return "image"
+    return "custom"
+
+
+def list_drive_weights():
+    """List ONLY cached weight files/repos on Google Drive, grouped by category (vlm/video/image/custom)."""
+    weights = []
+    if not os.path.isdir(WEIGHTS_ROOT):
+        return weights
+
+    # 1. Scan Hugging Face hub cached repos (models--org--repo)
+    hf_hub = os.path.join(WEIGHTS_ROOT, "hf_cache", "hub")
+    if os.path.isdir(hf_hub):
+        for entry in os.listdir(hf_hub):
+            if entry.startswith("models--"):
+                full = os.path.join(hf_hub, entry)
+                if not os.path.isdir(full):
+                    continue
+                repo_id = entry[len("models--"):].replace("--", "/", 1)
+                total_bytes = 0
+                for r, _, fs in os.walk(full):
+                    for fn in fs:
+                        try:
+                            total_bytes += os.path.getsize(os.path.join(r, fn))
+                        except OSError:
+                            pass
+                if total_bytes > 1024 * 1024:
+                    weights.append({
+                        "id": repo_id,
+                        "name": repo_id,
+                        "category": _guess_weight_category("hf_cache", repo_id),
+                        "format": "HF Repo",
+                        "relPath": f"hf_cache/hub/{entry}",
+                        "sizeMb": round(total_bytes / (1024 * 1024), 1),
+                    })
+
+    # 2. Scan individual GGUF / safetensors weight files
+    for root, _, files in os.walk(WEIGHTS_ROOT):
+        if "hf_cache" in root or "/bin/" in root.replace("\\", "/"):
+            continue
+        for fn in files:
+            if fn.endswith((".gguf", ".safetensors", ".bin", ".pt", ".ckpt")):
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, WEIGHTS_ROOT).replace("\\", "/")
+                weights.append({
+                    "id": full if fn.endswith(".gguf") else fn,
+                    "name": fn,
+                    "category": _guess_weight_category(rel, fn),
+                    "format": os.path.splitext(fn)[1].lstrip(".").upper(),
+                    "relPath": rel,
+                    "sizeMb": round(os.path.getsize(full) / (1024 * 1024), 1),
+                })
+    return sorted(weights, key=lambda x: (x["category"], -x["sizeMb"]))
+
+
+def _download_model_thread(job_id: str, model_id: str, category: str, source_url: str, hf_token: str):
+    job = STATE["download_jobs"][job_id]
+    try:
+        ensure_weights_only_drive()
+        job["status"] = "downloading"
+        job["percent"] = 5
+        job["detail"] = f"准备下载 {model_id} 到 Google Drive ({category})..."
+        _update_progress(True, "downloading_weights", model_id, job["detail"], 5)
+
+        if source_url.startswith("http"):
+            # Direct file download (.gguf / .safetensors) with live byte progress
+            target_dir = os.path.join(WEIGHTS_ROOT, category if category in ("vlm", "video", "image", "custom") else "custom")
+            os.makedirs(target_dir, exist_ok=True)
+            fname = source_url.split("?")[0].rstrip("/").split("/")[-1] or f"{job_id}.gguf"
+            out_path = os.path.join(target_dir, fname)
+            job["targetPath"] = out_path
+
+            headers = {"User-Agent": "ai-cloud-studio"}
+            if hf_token:
+                headers["Authorization"] = f"Bearer {hf_token}"
+            req = urllib.request.Request(source_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as resp, open(out_path, "wb") as out:
+                total = int(resp.headers.get("Content-Length") or 0)
+                job["totalMb"] = round(total / (1024 * 1024), 1) if total else 0
+                downloaded = 0
+                t0 = time.time()
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    elapsed = max(0.1, time.time() - t0)
+                    speed = round((downloaded / (1024 * 1024)) / elapsed, 1)
+                    dl_mb = round(downloaded / (1024 * 1024), 1)
+                    pct = min(99, int((downloaded / total) * 100)) if total else min(95, int(dl_mb % 95))
+                    job["downloadedMb"] = dl_mb
+                    job["speedMbps"] = speed
+                    job["percent"] = pct
+                    job["detail"] = f"{dl_mb} MB / {job['totalMb'] or '?'} MB ({speed} MB/s)"
+                    _update_progress(True, "downloading_weights", model_id, job["detail"], pct)
+        else:
+            # Hugging Face repo download (supports org/repo or org/repo:Q4_K_M)
+            repo_id = model_id.split(":")[0].strip()
+            quant = model_id.split(":")[1].strip() if ":" in model_id else ""
+            try:
+                from huggingface_hub import snapshot_download, list_repo_files
+            except ImportError:
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "huggingface_hub", "hf_transfer"], check=True)
+                from huggingface_hub import snapshot_download, list_repo_files
+
+            allow_patterns = None
+            if quant:
+                files = list_repo_files(repo_id, token=hf_token or None)
+                matched = [f for f in files if quant.lower() in f.lower() and f.endswith(".gguf")]
+                mmproj = [f for f in files if "mmproj" in f.lower() and f.endswith(".gguf")]
+                allow_patterns = list(set(matched + mmproj[:1])) or [f"*{quant}*.gguf"]
+                job["detail"] = f"正在下载 GGUF 权重 ({', '.join(allow_patterns)}) 至 Google Drive..."
+            else:
+                job["detail"] = f"正在下载 Hugging Face 仓库 {repo_id} 至 Google Drive..."
+            job["percent"] = 25
+            _update_progress(True, "downloading_weights", model_id, job["detail"], 25)
+
+            local_dir = os.path.join(WEIGHTS_ROOT, category) if quant else None
+            if local_dir:
+                os.makedirs(local_dir, exist_ok=True)
+                snapshot_download(
+                    repo_id=repo_id,
+                    allow_patterns=allow_patterns,
+                    local_dir=local_dir,
+                    token=hf_token or None,
+                )
+                job["targetPath"] = local_dir
+            else:
+                path = snapshot_download(repo_id=repo_id, token=hf_token or None)
+                job["targetPath"] = path
+
+        job["status"] = "completed"
+        job["percent"] = 100
+        job["detail"] = f"✅ 已下载并保存到 Google Drive ({category})"
+        _update_progress(False, "ready", model_id, job["detail"], 100)
+    except Exception as exc:
+        job["status"] = "failed"
+        job["detail"] = f"❌ 下载失败: {exc}"
+        _update_progress(False, "error", model_id, job["detail"], 0)
+
+
 def stop_engine(which="all"):
     if which in ("all", "llama"):
         proc = STATE.get("llama_proc")
@@ -148,22 +333,24 @@ def stop_engine(which="all"):
                 proc.kill()
         subprocess.run(["pkill", "-f", "llama-server"], check=False)
         STATE["llama_proc"] = None
-    if which in ("all", "comfyui"):
-        proc = STATE.get("comfy_proc")
-        if proc and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except Exception:
-                proc.kill()
-        STATE["comfy_proc"] = None
+    if which in ("all", "pipe"):
+        STATE["_pipe"] = None
+        STATE["_pipe_model"] = ""
+        STATE["_pipe_kind"] = ""
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
     if which == "all":
         STATE["engine"] = "idle"
         STATE["active_model"] = ""
+        _update_progress(False, "idle", "", "已释放全部 GPU 显存", 0)
 
 
 def ensure_llama_binary():
-    drive_bin_dir = os.path.join(DRIVE_ROOT, "bin", "llama_cuda")
+    drive_bin_dir = os.path.join(WEIGHTS_ROOT, "bin", "llama_cuda")
     local_bin_dir = "/content/llama_cuda"
 
     def _find(root):
@@ -176,7 +363,7 @@ def ensure_llama_binary():
 
     cached_srv = _find(drive_bin_dir) if os.path.isdir(drive_bin_dir) else None
     if not cached_srv:
-        STATE["status_message"] = "正在下载官方预编译 CUDA 版 llama.cpp（首次约 15 秒，后续缓存到网盘）..."
+        _update_progress(True, "downloading_engine", "llama.cpp CUDA", "正在下载官方预编译 CUDA 版 llama.cpp（首次约 15 秒）...", 15)
         req = urllib.request.Request(
             "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10",
             headers={"User-Agent": "ai-cloud-studio"},
@@ -187,38 +374,21 @@ def ensure_llama_binary():
             if not rel.get("tag_name", "").startswith("b"):
                 continue
             assets = rel.get("assets", [])
-            b = next(
-                (
-                    a["browser_download_url"]
-                    for a in assets
-                    if "bin-ubuntu-cuda-12." in a["name"]
-                    and "x64.tar.gz" in a["name"]
-                    and a["name"].startswith("llama-")
-                ),
-                None,
-            )
-            c = next(
-                (
-                    a["browser_download_url"]
-                    for a in assets
-                    if "bin-ubuntu-cuda-12." in a["name"]
-                    and "x64.tar.gz" in a["name"]
-                    and a["name"].startswith("cudart-")
-                ),
-                None,
-            )
+            b = next((a["browser_download_url"] for a in assets if "bin-ubuntu-cuda-12." in a["name"] and "x64.tar.gz" in a["name"] and a["name"].startswith("llama-")), None)
+            c = next((a["browser_download_url"] for a in assets if "bin-ubuntu-cuda-12." in a["name"] and "x64.tar.gz" in a["name"] and a["name"].startswith("cudart-")), None)
             if b:
                 bin_url, cudart_url = b, c
                 break
         if not bin_url:
             raise RuntimeError("未找到 Ubuntu CUDA 12 x64 预编译包")
         os.makedirs(drive_bin_dir, exist_ok=True)
-        for url in [u for u in (bin_url, cudart_url) if u]:
+        for idx, url in enumerate([u for u in (bin_url, cudart_url) if u]):
             tmp = "/tmp/" + os.path.basename(url)
             subprocess.run(["curl", "-sL", "-o", tmp, url], check=True)
             with tarfile.open(tmp, "r:gz") as tf:
                 tf.extractall(drive_bin_dir)
             os.remove(tmp)
+            _update_progress(True, "downloading_engine", "llama.cpp CUDA", f"引擎解压完成 ({idx+1}/2)", 35 + idx * 15)
 
     if os.path.exists(local_bin_dir):
         shutil.rmtree(local_bin_dir)
@@ -230,11 +400,12 @@ def ensure_llama_binary():
 
 def _start_llama_thread(hf_repo: str, ctx_size: int, kv_quant: str, flash_attn: bool, hf_token: str):
     try:
-        ensure_drive_layout()
+        ensure_weights_only_drive()
         stop_engine("all")
         STATE["engine"] = "llama_starting"
         STATE["active_model"] = hf_repo
-        STATE["status_message"] = f"正在准备 CUDA 引擎并加载 {hf_repo}（权重自动存 Google Drive）..."
+        STATE["status_message"] = f"正在下载/加载量化权重 {hf_repo} 到 Google Drive 缓存..."
+        _update_progress(True, "downloading_weights", hf_repo, "正在从 Hugging Face 拉取量化权重至 Google Drive...", 10)
 
         srv = ensure_llama_binary()
         lib_dir = os.path.dirname(srv)
@@ -245,20 +416,13 @@ def _start_llama_thread(hf_repo: str, ctx_size: int, kv_quant: str, flash_attn: 
 
         cmd = [
             srv,
-            "-hf",
-            hf_repo,
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(LLAMA_PORT),
-            "-ngl",
-            "99",
-            "--ctx-size",
-            str(ctx_size),
-            "--cache-type-k",
-            kv_quant,
-            "--cache-type-v",
-            kv_quant,
+            "-hf", hf_repo,
+            "--host", "127.0.0.1",
+            "--port", str(LLAMA_PORT),
+            "-ngl", "99",
+            "--ctx-size", str(ctx_size),
+            "--cache-type-k", kv_quant,
+            "--cache-type-v", kv_quant,
             "--jinja",
         ]
         if flash_attn:
@@ -272,141 +436,145 @@ def _start_llama_thread(hf_repo: str, ctx_size: int, kv_quant: str, flash_attn: 
         )
         STATE["llama_proc"] = proc
 
-        for _ in range(240):
+        for step in range(300):
             if proc.poll() is not None:
-                tail = open(STATE["llama_log"], encoding="utf-8", errors="ignore").read()[-600:]
+                tail = _tail_log(STATE["llama_log"], 8)
                 STATE["engine"] = "idle"
-                STATE["status_message"] = f"llama-server 启动失败: {tail}"
+                STATE["status_message"] = f"模型启动失败：{' | '.join(tail[-2:])}"
+                _update_progress(False, "error", hf_repo, STATE["status_message"], 0, STATE["llama_log"])
                 return
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{LLAMA_PORT}/health", timeout=2) as r:
                     if r.status == 200:
                         STATE["engine"] = "llama"
-                        STATE["status_message"] = f"已就绪：{hf_repo}（CUDA + FlashAttn，缓存位于 Google Drive）"
+                        STATE["status_message"] = f"✅ 已就绪：{hf_repo}（权重缓存在 Google Drive）"
+                        _update_progress(False, "ready", hf_repo, STATE["status_message"], 100, STATE["llama_log"])
                         return
             except Exception:
                 pass
+            tail = _tail_log(STATE["llama_log"], 8)
+            last_line = tail[-1] if tail else "正在连接 Hugging Face 下载权重至 Google Drive..."
+            stage = "loading_vram" if any("load" in l.lower() or "cuda" in l.lower() for l in tail[-3:]) else "downloading_weights"
+            _update_progress(True, stage, hf_repo, last_line[:140], None, STATE["llama_log"])
             time.sleep(2)
 
-        STATE["status_message"] = "模型下载或加载超时，请查看日志"
+        STATE["status_message"] = "下载或加载超时，请检查日志"
+        _update_progress(False, "error", hf_repo, STATE["status_message"], 0, STATE["llama_log"])
     except Exception as exc:
         STATE["engine"] = "idle"
         STATE["status_message"] = f"启动异常: {exc}"
+        _update_progress(False, "error", hf_repo, str(exc), 0)
 
 
-def _start_comfy_thread():
+def _is_video_model(model_id: str, media_type: str) -> bool:
+    if media_type == "video":
+        return True
+    low = model_id.lower()
+    return any(k in low for k in ["minimax", "ltx", "wan", "video", "cogvideo", "hunyuan", "mochi"])
+
+
+def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int, height: int, steps: int, num_frames: int, fps: int):
+    ensure_weights_only_drive()
+    if STATE["engine"] == "llama":
+        stop_engine("llama")
+
+    is_video = _is_video_model(model_id, media_type)
+    STATE["engine"] = "generating"
+    STATE["active_model"] = model_id
+    kind_label = "视频生成" if is_video else "图像生成"
+    STATE["status_message"] = f"正在下载/加载 {model_id} 权重至 Google Drive 缓存并准备{kind_label}..."
+    _update_progress(True, "downloading_weights", model_id, f"正在检查 Google Drive 权重缓存并加载 {model_id}...", 15)
+
     try:
-        ensure_drive_layout()
-        stop_engine("all")
-        STATE["engine"] = "comfy_starting"
-        STATE["active_model"] = "ComfyUI"
-        STATE["status_message"] = "正在释放显存并启动原版 ComfyUI（models 软链接至 Google Drive）..."
-
-        repo_dir = os.path.dirname(os.path.abspath(__file__))
-        if not os.path.isdir(COMFY_DIR):
-            subprocess.run(["git", "clone", "--depth", "1", "https://github.com/Comfy-Org/ComfyUI.git", COMFY_DIR], check=True)
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", os.path.join(COMFY_DIR, "requirements.txt")], check=False)
-
-        # Symlink ComfyUI/models -> Google Drive so NOTHING ever downloads to local disk
-        drive_models = os.path.join(DRIVE_ROOT, "comfy_models")
-        local_models = os.path.join(COMFY_DIR, "models")
-        if os.path.isdir(drive_models):
-            if os.path.isdir(local_models) and not os.path.islink(local_models):
-                shutil.rmtree(local_models)
-            if not os.path.exists(local_models):
-                os.symlink(drive_models, local_models)
-
-        env = os.environ.copy()
-        env["CLOUD_STUDIO_DRIVE_ROOT"] = DRIVE_ROOT
-        env["COMFYUI_ROOT"] = COMFY_DIR
-        proc = subprocess.Popen(
-            [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", str(COMFY_PORT), "--enable-cors-header", "*"],
-            cwd=COMFY_DIR,
-            env=env,
-            stdout=open(STATE["comfy_log"], "w", encoding="utf-8"),
-            stderr=subprocess.STDOUT,
+        import torch
+        import diffusers
+        from diffusers.utils import export_to_video
+    except ImportError:
+        _update_progress(True, "installing_deps", model_id, "首次安装 diffusers / imageio-ffmpeg 推理依赖...", 10)
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "diffusers>=0.32.0", "transformers", "accelerate", "safetensors", "imageio", "imageio-ffmpeg", "sentencepiece"],
+            check=True,
         )
-        STATE["comfy_proc"] = proc
+        import torch
+        import diffusers
+        from diffusers.utils import export_to_video
 
-        for _ in range(90):
-            if proc.poll() is not None:
-                STATE["engine"] = "idle"
-                STATE["status_message"] = "ComfyUI 启动失败，请检查日志"
-                return
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{COMFY_PORT}/system_stats", timeout=2) as r:
-                    if r.status == 200:
-                        STATE["engine"] = "comfyui"
-                        STATE["status_message"] = "ComfyUI 生图/生视频引擎已就绪（模型强制存 Google Drive）"
-                        return
-            except Exception:
-                pass
-            time.sleep(2)
-    except Exception as exc:
+    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    dtype = torch.bfloat16 if use_bf16 else torch.float16
+
+    pipe = STATE.get("_pipe")
+    if pipe is None or STATE.get("_pipe_model") != model_id:
+        _update_progress(True, "downloading_weights", model_id, f"正在从 Hugging Face 下载权重至 Google Drive ({os.environ.get('HF_HOME', '')})...", 35)
+        low = model_id.lower()
+        if is_video:
+            if "ltx" in low and hasattr(diffusers, "LTXPipeline"):
+                pipe = diffusers.LTXPipeline.from_pretrained(model_id, torch_dtype=dtype)
+            elif "wan" in low and hasattr(diffusers, "WanPipeline"):
+                pipe = diffusers.WanPipeline.from_pretrained(model_id, torch_dtype=dtype)
+            elif hasattr(diffusers, "DiffusionPipeline"):
+                # Works for MiniMax / CogVideoX / Hunyuan / custom HF video repos with trust_remote_code
+                pipe = diffusers.DiffusionPipeline.from_pretrained(model_id, torch_dtype=dtype, trust_remote_code=True)
+            else:
+                raise RuntimeError(f"当前 diffusers 版本不支持视频模型 {model_id}")
+        else:
+            pipe = diffusers.AutoPipelineForText2Image.from_pretrained(
+                model_id,
+                torch_dtype=dtype,
+                variant="fp16" if "turbo" in low else None,
+            )
+        if hasattr(pipe, "enable_model_cpu_offload"):
+            pipe.enable_model_cpu_offload()
+        else:
+            pipe.to("cuda")
+        STATE["_pipe"] = pipe
+        STATE["_pipe_model"] = model_id
+        STATE["_pipe_kind"] = "video" if is_video else "image"
+
+    _update_progress(True, "inferencing", model_id, f"权重已加载到 L4 显存，正在执行 {steps} 步{kind_label}...", 72)
+
+    if is_video:
+        frames = pipe(
+            prompt=prompt,
+            width=width,
+            height=height,
+            num_frames=num_frames,
+            num_inference_steps=steps,
+        ).frames[0]
+        _update_progress(True, "encoding", model_id, "推理完成，正在封装 MP4 视频返回网页（不写网盘）...", 92)
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+            tmp_mp4 = tf.name
+        try:
+            export_to_video(frames, tmp_mp4, fps=fps)
+            mp4_bytes = open(tmp_mp4, "rb").read()
+        finally:
+            if os.path.exists(tmp_mp4):
+                os.remove(tmp_mp4)
+
         STATE["engine"] = "idle"
-        STATE["status_message"] = f"ComfyUI 启动异常: {exc}"
+        STATE["status_message"] = f"✅ 视频生成完成（{len(mp4_bytes)/1024/1024:.2f} MB，已直接返回网页，仅权重存磁盘）"
+        _update_progress(False, "ready", model_id, STATE["status_message"], 100)
+        return {
+            "ok": True,
+            "mediaType": "video",
+            "model": model_id,
+            "mimeType": "video/mp4",
+            "videoDataUrl": "data:video/mp4;base64," + base64.b64encode(mp4_bytes).decode("utf-8"),
+        }
 
-
-def _run_drive_download(task_id: str, url: str, folder: str, filename: str, hf_token: str):
-    task = STATE["downloads"][task_id]
-    try:
-        ensure_drive_layout()
-        target_dir = os.path.join(DRIVE_ROOT, "comfy_models", folder) if folder != "llama_cache" else os.path.join(DRIVE_ROOT, "llama_cache")
-        os.makedirs(target_dir, exist_ok=True)
-        if not filename:
-            filename = url.split("?")[0].rstrip("/").split("/")[-1] or f"model_{task_id}.gguf"
-        out_path = os.path.join(target_dir, filename)
-        task["status"] = "downloading"
-        task["targetPath"] = out_path
-
-        cmd = ["curl", "-L", "-o", out_path]
-        if hf_token:
-            cmd += ["-H", f"Authorization: Bearer {hf_token}"]
-        cmd.append(url)
-        subprocess.run(cmd, check=True)
-        task["status"] = "completed"
-        task["sizeMb"] = round(os.path.getsize(out_path) / (1024 * 1024), 1)
-    except Exception as exc:
-        task["status"] = "failed"
-        task["error"] = str(exc)
-
-
-def list_drive_inventory():
-    drive_ok = os.path.isdir(DRIVE_ROOT)
-    models = []
-    outputs = []
-    if drive_ok:
-        for group, base in [
-            ("llama_cache", os.path.join(DRIVE_ROOT, "llama_cache")),
-            ("comfy_models", os.path.join(DRIVE_ROOT, "comfy_models")),
-        ]:
-            if not os.path.isdir(base):
-                continue
-            for root, _, files in os.walk(base):
-                for fn in files:
-                    if fn.endswith((".gguf", ".safetensors", ".ckpt", ".pt", ".bin")):
-                        full = os.path.join(root, fn)
-                        rel = os.path.relpath(full, DRIVE_ROOT).replace("\\", "/")
-                        models.append({
-                            "name": fn,
-                            "group": group,
-                            "relPath": rel,
-                            "sizeMb": round(os.path.getsize(full) / (1024 * 1024), 1),
-                        })
-        out_dir = os.path.join(DRIVE_ROOT, "outputs")
-        if os.path.isdir(out_dir):
-            for fn in sorted(os.listdir(out_dir), reverse=True)[:40]:
-                full = os.path.join(out_dir, fn)
-                if os.path.isfile(full):
-                    ext = os.path.splitext(fn)[1].lower()
-                    media_type = "video" if ext in (".mp4", ".webm", ".mov") else "image" if ext in (".png", ".jpg", ".jpeg", ".webp") else "other"
-                    outputs.append({
-                        "name": fn,
-                        "mediaType": media_type,
-                        "sizeMb": round(os.path.getsize(full) / (1024 * 1024), 2),
-                        "previewUrl": f"/api/studio/drive/raw?path=outputs/{fn}",
-                    })
-    return {"driveMounted": drive_ok, "driveRoot": DRIVE_ROOT, "models": models, "outputs": outputs}
+    guidance = 0.0 if ("turbo" in model_id.lower() or "schnell" in model_id.lower()) else 5.0
+    img = pipe(prompt=prompt, width=width, height=height, num_inference_steps=steps, guidance_scale=guidance).images[0]
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    STATE["engine"] = "idle"
+    STATE["status_message"] = "✅ 图像生成完成（已直接返回网页，仅权重存磁盘）"
+    _update_progress(False, "ready", model_id, STATE["status_message"], 100)
+    return {
+        "ok": True,
+        "mediaType": "image",
+        "model": model_id,
+        "mimeType": "image/png",
+        "imageDataUrl": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8"),
+    }
 
 
 def create_app():
@@ -415,18 +583,70 @@ def create_app():
     async def handle_status(_req):
         gpu = await asyncio.to_thread(detect_gpu_stats)
         ram = await asyncio.to_thread(detect_ram_stats)
-        drive_ok = os.path.isdir(DRIVE_ROOT)
+        drive_ok = os.path.isdir(WEIGHTS_ROOT)
+        if STATE["engine"] == "llama_starting":
+            tail = _tail_log(STATE["llama_log"], 8)
+            STATE["progress"]["logTail"] = tail
+            parsed = _parse_percent_from_lines(tail)
+            if parsed is not None:
+                STATE["progress"]["percent"] = parsed
         return web.json_response({
             "ok": True,
             "engine": STATE["engine"],
             "activeModel": STATE["active_model"],
             "statusMessage": STATE["status_message"],
+            "progress": STATE["progress"],
             "gpu": gpu,
             "ram": ram,
             "driveMounted": drive_ok,
-            "driveRoot": DRIVE_ROOT,
-            "driveDisk": disk_stats(DRIVE_ROOT) if drive_ok else None,
+            "weightsRoot": WEIGHTS_ROOT,
+            "driveDisk": disk_stats(WEIGHTS_ROOT) if drive_ok else None,
+            "cachedWeights": await asyncio.to_thread(list_drive_weights),
+            "downloadJobs": list(STATE["download_jobs"].values())[-15:],
         })
+
+    async def handle_model_download(req):
+        import uuid
+        body = await req.json()
+        model_id = str(body.get("modelId") or "").strip()
+        category = str(body.get("category") or "vlm").strip()
+        source_url = str(body.get("sourceUrl") or "").strip()
+        hf_token = str(body.get("hfToken") or "").strip()
+        if not model_id and not source_url:
+            return web.json_response({"error": "请填写模型仓库 ID 或直接下载链接"}, status=400)
+        job_id = uuid.uuid4().hex[:8]
+        STATE["download_jobs"][job_id] = {
+            "id": job_id,
+            "modelId": model_id or source_url.split("/")[-1],
+            "category": category,
+            "status": "queued",
+            "percent": 0,
+            "downloadedMb": 0,
+            "totalMb": 0,
+            "speedMbps": 0,
+            "detail": "排队中...",
+            "targetPath": "",
+        }
+        threading.Thread(
+            target=_download_model_thread,
+            args=(job_id, model_id or source_url.split("/")[-1], category, source_url, hf_token),
+            daemon=True,
+        ).start()
+        return web.json_response({"ok": True, "job": STATE["download_jobs"][job_id]})
+
+    async def handle_model_delete(req):
+        body = await req.json()
+        rel_path = str(body.get("relPath") or "").lstrip("/")
+        if not rel_path:
+            return web.json_response({"error": "缺少 relPath"}, status=400)
+        target = os.path.realpath(os.path.join(WEIGHTS_ROOT, rel_path))
+        if not target.startswith(os.path.realpath(WEIGHTS_ROOT)) or not os.path.exists(target):
+            return web.json_response({"error": "权重文件不存在"}, status=404)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        else:
+            os.remove(target)
+        return web.json_response({"ok": True, "deleted": rel_path})
 
     async def handle_llama_start(req):
         body = await req.json()
@@ -444,130 +664,47 @@ def create_app():
 
     async def handle_llama_chat(req):
         if STATE["engine"] != "llama":
-            return web.json_response({"error": "Colab GPU 上的 llama.cpp 模型尚未启动，请先在网页点击「启动模型」。"}, status=400)
+            return web.json_response({"error": "Colab GPU 上的 llama.cpp 模型尚未就绪，请先点击「加载模型」并等待进度条到 100%。"}, status=400)
         body = await req.json()
         async with ClientSession() as session:
             async with session.post(f"http://127.0.0.1:{LLAMA_PORT}/v1/chat/completions", json=body, timeout=300) as resp:
                 data = await resp.read()
                 return web.Response(status=resp.status, body=data, content_type=resp.content_type)
 
-    async def handle_colab_generate(req):
-        """Run image generation directly on Colab GPU using diffusers (weights cached in Google Drive HF_HOME)."""
+    async def handle_generate(req):
         body = await req.json()
         prompt = str(body.get("prompt") or "").strip()
-        model_id = str(body.get("model") or "stabilityai/sdxl-turbo").strip()
-        width = min(1280, max(256, int(body.get("width") or 512)))
-        height = min(1280, max(256, int(body.get("height") or 512)))
-        steps = min(30, max(1, int(body.get("steps") or 4)))
+        model_id = str(body.get("model") or "Lightricks/LTX-Video").strip()
+        media_type = str(body.get("mediaType") or "auto").strip()
+        width = min(1280, max(256, int(body.get("width") or 704)))
+        height = min(1280, max(256, int(body.get("height") or 480)))
+        steps = min(50, max(1, int(body.get("steps") or 20)))
+        num_frames = min(97, max(9, int(body.get("numFrames") or 33)))
+        fps = min(30, max(8, int(body.get("fps") or 16)))
         if not prompt:
             return web.json_response({"error": "缺少 prompt 参数"}, status=400)
-
-        def _gen():
-            import base64
-            import io
-            ensure_drive_layout()
-            # Free llama-server VRAM before loading diffusion pipeline
-            if STATE["engine"] == "llama":
-                stop_engine("llama")
-            STATE["engine"] = "diffusers"
-            STATE["active_model"] = model_id
-            STATE["status_message"] = f"正在 Colab GPU 运行生图模型 {model_id}（权重缓存于 Google Drive）..."
-            try:
-                import torch
-                from diffusers import AutoPipelineForText2Image
-            except ImportError:
-                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "diffusers", "transformers", "accelerate", "safetensors"], check=True)
-                import torch
-                from diffusers import AutoPipelineForText2Image
-
-            pipe = STATE.get("_diffusers_pipe")
-            if pipe is None or STATE.get("_diffusers_model") != model_id:
-                use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-                dtype = torch.bfloat16 if (use_bf16 and "flux" in model_id.lower()) else torch.float16
-                pipe = AutoPipelineForText2Image.from_pretrained(
-                    model_id,
-                    torch_dtype=dtype,
-                    variant="fp16" if "turbo" in model_id.lower() else None,
-                )
-                pipe.enable_model_cpu_offload()
-                STATE["_diffusers_pipe"] = pipe
-                STATE["_diffusers_model"] = model_id
-
-            guidance = 0.0 if "turbo" in model_id.lower() or "schnell" in model_id.lower() else 5.0
-            img = pipe(prompt=prompt, width=width, height=height, num_inference_steps=steps, guidance_scale=guidance).images[0]
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            out_name = f"colab_gen_{int(time.time())}.png"
-            out_dir = os.path.join(DRIVE_ROOT, "outputs")
-            if os.path.isdir(out_dir):
-                img.save(os.path.join(out_dir, out_name))
-            STATE["status_message"] = f"生图完成：{out_name}（已同步至 Google Drive）"
-            return {
-                "ok": True,
-                "model": model_id,
-                "mimeType": "image/png",
-                "imageDataUrl": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8"),
-                "savedDrivePath": os.path.join(out_dir, out_name) if os.path.isdir(out_dir) else "",
-            }
-
         try:
-            result = await asyncio.to_thread(_gen)
+            result = await asyncio.to_thread(
+                _run_generation_sync, prompt, model_id, media_type, width, height, steps, num_frames, fps
+            )
             return web.json_response(result)
         except Exception as exc:
-            STATE["status_message"] = f"Colab 生图失败: {exc}"
-            return web.json_response({"error": f"Colab GPU 生图失败: {exc}"}, status=500)
-
-    async def handle_comfy_start(_req):
-        threading.Thread(target=_start_comfy_thread, daemon=True).start()
-        return web.json_response({"ok": True, "engine": "comfy_starting"})
+            STATE["engine"] = "idle"
+            STATE["status_message"] = f"生成失败: {exc}"
+            _update_progress(False, "error", model_id, str(exc), 0)
+            return web.json_response({"error": f"Colab GPU 生成失败: {exc}"}, status=500)
 
     async def handle_stop_all(_req):
         await asyncio.to_thread(stop_engine, "all")
-        STATE["_diffusers_pipe"] = None
-        STATE["_diffusers_model"] = ""
-        STATE["status_message"] = "已释放全部 GPU 显存"
         return web.json_response({"ok": True, "engine": "idle"})
 
-    async def handle_drive_inventory(_req):
-        inv = await asyncio.to_thread(list_drive_inventory)
-        inv["downloads"] = list(STATE["downloads"].values())[-20:]
-        return web.json_response(inv)
-
-    async def handle_drive_download(req):
-        body = await req.json()
-        url = str(body.get("url") or "").strip()
-        folder = str(body.get("folder") or "llama_cache").strip()
-        filename = str(body.get("filename") or "").strip()
-        hf_token = str(body.get("hfToken") or "").strip()
-        if not url.startswith("http"):
-            return web.json_response({"error": "请输入有效的下载链接"}, status=400)
-        task_id = uuid.uuid4().hex[:8]
-        STATE["downloads"][task_id] = {
-            "id": task_id,
-            "url": url,
-            "folder": folder,
-            "filename": filename or url.split("/")[-1],
-            "status": "queued",
-        }
-        threading.Thread(target=_run_drive_download, args=(task_id, url, folder, filename, hf_token), daemon=True).start()
-        return web.json_response({"ok": True, "task": STATE["downloads"][task_id]})
-
-    async def handle_drive_raw(req):
-        rel = req.query.get("path", "").lstrip("/")
-        full = os.path.realpath(os.path.join(DRIVE_ROOT, rel))
-        if not full.startswith(os.path.realpath(DRIVE_ROOT)) or not os.path.isfile(full):
-            return web.Response(status=404, text="Not found")
-        return web.FileResponse(full)
-
     app.router.add_get("/api/studio/status", handle_status)
+    app.router.add_post("/api/studio/models/download", handle_model_download)
+    app.router.add_post("/api/studio/models/delete", handle_model_delete)
     app.router.add_post("/api/studio/llama/start", handle_llama_start)
     app.router.add_post("/api/studio/llama/chat", handle_llama_chat)
-    app.router.add_post("/api/studio/generate", handle_colab_generate)
-    app.router.add_post("/api/studio/comfy/start", handle_comfy_start)
+    app.router.add_post("/api/studio/generate", handle_generate)
     app.router.add_post("/api/studio/stop", handle_stop_all)
-    app.router.add_get("/api/studio/drive/inventory", handle_drive_inventory)
-    app.router.add_post("/api/studio/drive/download", handle_drive_download)
-    app.router.add_get("/api/studio/drive/raw", handle_drive_raw)
     return app
 
 
@@ -609,7 +746,7 @@ def start_tunnel_and_pair():
                 "backendUrl": public_url,
                 "gpuName": gpu["name"],
                 "vramTotalGb": gpu["vramTotalGb"],
-                "driveMounted": os.path.isdir(DRIVE_ROOT),
+                "driveMounted": os.path.isdir(WEIGHTS_ROOT),
             }).encode("utf-8")
             req = urllib.request.Request(
                 f"{CLOUD_URL.rstrip('/')}/api/cloud/colab/register",
@@ -627,7 +764,7 @@ def start_tunnel_and_pair():
     if ok:
         print(f"✅ 已通过 Google 账号 ({info}) 自动配对到网站：{CLOUD_URL}", flush=True)
     else:
-        print(f"ℹ️ 自动配对跳过（可在网页端手动粘贴上方隧道地址）: {info}", flush=True)
+        print(f"ℹ️ 自动配对跳过（可在网页端手动填写上方隧道地址）: {info}", flush=True)
 
     def _hb():
         while True:
@@ -639,7 +776,7 @@ def start_tunnel_and_pair():
 
 
 def start_in_colab():
-    ensure_drive_layout()
+    ensure_weights_only_drive()
     start_tunnel_and_pair()
     def _serve():
         loop = asyncio.new_event_loop()
@@ -649,12 +786,12 @@ def start_in_colab():
         loop.run_until_complete(runner.setup())
         site = web.TCPSite(runner, "127.0.0.1", WORKER_PORT)
         loop.run_until_complete(site.start())
-        print(f"🚀 AI Cloud Studio 统一后端已启动 (Port {WORKER_PORT})", flush=True)
+        print(f"🚀 AI Cloud Studio L4 GPU 后端已启动 (Port {WORKER_PORT} · 仅权重存 Google Drive)", flush=True)
         loop.run_forever()
     threading.Thread(target=_serve, daemon=True).start()
 
 
 if __name__ == "__main__":
-    ensure_drive_layout()
+    ensure_weights_only_drive()
     start_tunnel_and_pair()
     web.run_app(create_app(), host="127.0.0.1", port=WORKER_PORT)

@@ -337,6 +337,60 @@ app.get('/api/v1/status', async (req, res) => {
   }
 });
 
+const MODEL_CATALOG = [
+  // 1. VLM / LLM (GGUF quantized via llama.cpp)
+  { id: 'unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M', name: 'Qwen2.5-VL 7B (Q4_K_M)', category: 'vlm', sizeLabel: '4.7 GB', vramLabel: '8 GB+', desc: '多模态图像+文字分析主力，T4/L4 极速推理' },
+  { id: 'unsloth/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M', name: 'Qwen3-VL 8B (Q4_K_M)', category: 'vlm', sizeLabel: '5.1 GB', vramLabel: '10 GB+', desc: '最新一代 Qwen3 视觉多模态分析与提示词提炼' },
+  { id: 'unsloth/gemma-3-12b-it-GGUF:Q4_K_M', name: 'Gemma 3 12B IT (Q4_K_M)', category: 'vlm', sizeLabel: '7.3 GB', vramLabel: '12 GB+', desc: 'Google 多模态旗舰，L4 24GB 流畅运行' },
+  { id: 'unsloth/MiniCPM-V-2_6-gguf:Q4_K_M', name: 'MiniCPM-V 2.6 (Q4_K_M)', category: 'vlm', sizeLabel: '4.9 GB', vramLabel: '8 GB+', desc: '轻量高精度 OCR 与视频关键帧理解' },
+  // 2. Video Generation Models (MiniMax / LTX / Wan)
+  { id: 'MiniMaxAI/MiniMax-H3', name: 'MiniMax 视频模型 (H3)', category: 'video', sizeLabel: '14 GB+', vramLabel: '24 GB (L4)', desc: 'MiniMax 高质量视频生成模型（权重自动缓存在云盘）' },
+  { id: 'Lightricks/LTX-Video', name: 'LTX-Video (BF16 极速视频)', category: 'video', sizeLabel: '9.5 GB', vramLabel: '16 GB+ (L4 推荐)', desc: 'L4 24GB 实测最快开源视频生成模型，秒出 MP4' },
+  { id: 'Wan-AI/Wan2.1-T2V-1.3B-Diffusers', name: 'Wan 2.1 T2V 1.3B', category: 'video', sizeLabel: '5.6 GB', vramLabel: '12 GB+', desc: '通义万相 2.1 轻量文生视频，画质稳定流畅' },
+  // 3. Image Generation Models
+  { id: 'black-forest-labs/FLUX.1-schnell', name: 'FLUX.1-schnell (BF16)', category: 'image', sizeLabel: '23 GB', vramLabel: '24 GB (L4)', desc: '4 步极速旗舰文生图，L4 24GB 完美适配' },
+  { id: 'stabilityai/sdxl-turbo', name: 'SDXL-Turbo (FP16)', category: 'image', sizeLabel: '6.5 GB', vramLabel: '10 GB+', desc: '4 步秒级出图，轻量省显存' },
+  { id: 'segmind/SSD-1B', name: 'Segmind SSD-1B', category: 'image', sizeLabel: '4.8 GB', vramLabel: '8 GB+', desc: '蒸馏轻量 SDXL，极速出图' },
+];
+
+app.get('/api/v1/models/catalog', (_req, res) => {
+  res.json({ ok: true, models: MODEL_CATALOG });
+});
+
+app.post('/api/v1/models/download', async (req, res) => {
+  if (!isAuthorizedExternalCall(req)) return res.status(401).json({ error: 'Unauthorized' });
+  const backend = resolveColabBackend(req);
+  if (!backend) return res.status(503).json({ error: '请先点击顶部状态灯启动 Colab L4 GPU 节点，后端在线后即可将权重下载到 Google Drive。' });
+  try {
+    const r = await fetch(`${backend}/api/studio/models/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req.body || {}),
+      signal: AbortSignal.timeout(15000),
+    });
+    return res.status(r.status).json(await r.json());
+  } catch (err) {
+    return res.status(502).json({ error: err.message });
+  }
+});
+
+app.post('/api/v1/models/delete', async (req, res) => {
+  if (!isAuthorizedExternalCall(req)) return res.status(401).json({ error: 'Unauthorized' });
+  const backend = resolveColabBackend(req);
+  if (!backend) return res.status(503).json({ error: 'Colab GPU 节点未在线' });
+  try {
+    const r = await fetch(`${backend}/api/studio/models/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req.body || {}),
+      signal: AbortSignal.timeout(15000),
+    });
+    return res.status(r.status).json(await r.json());
+  } catch (err) {
+    return res.status(502).json({ error: err.message });
+  }
+});
+
 app.post('/api/v1/models/load', async (req, res) => {
   if (!isAuthorizedExternalCall(req)) {
     return res.status(401).json({ error: '缺少有效的 Authorization: Bearer <API_KEY>' });
@@ -419,22 +473,25 @@ async function callColabAnalyze(backend, { prompt, imageBase64, imageUrl, system
   };
 }
 
-async function callColabGenerate(backend, { prompt, model, width, height, steps }) {
+async function callColabGenerate(backend, { prompt, model, mediaType, width, height, steps, numFrames, fps }) {
   const r = await fetch(`${backend}/api/studio/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       prompt,
-      model: model || 'stabilityai/sdxl-turbo',
-      width: Number(width || 512),
-      height: Number(height || 512),
-      steps: Number(steps || 4),
+      model: model || 'Lightricks/LTX-Video',
+      mediaType: mediaType || 'auto',
+      width: Number(width || 704),
+      height: Number(height || 480),
+      steps: Number(steps || 20),
+      numFrames: Number(numFrames || 33),
+      fps: Number(fps || 16),
     }),
-    signal: AbortSignal.timeout(240000),
+    signal: AbortSignal.timeout(300000),
   });
   const d = await r.json();
   if (!r.ok) {
-    const err = new Error(d?.error || 'Colab GPU 生图失败');
+    const err = new Error(d?.error || 'Colab GPU 生成失败');
     err.status = r.status;
     throw err;
   }
@@ -476,9 +533,12 @@ app.post('/api/v1/generate', async (req, res) => {
     const result = await callColabGenerate(backend, {
       prompt: req.body?.prompt,
       model: req.body?.model,
+      mediaType: req.body?.mediaType,
       width: req.body?.width,
       height: req.body?.height,
       steps: req.body?.steps,
+      numFrames: req.body?.numFrames,
+      fps: req.body?.fps,
     });
     return res.json(result);
   } catch (err) {
@@ -508,21 +568,26 @@ app.post('/api/v1/pipeline/run', async (req, res) => {
       analysis = a.analysis;
       extractedPrompt = a.extractedPrompt;
     }
+    let mediaType = '';
     let imageDataUrl = '';
-    let savedDrivePath = '';
+    let videoDataUrl = '';
     if (runGenerate) {
       const genPrompt = extractedPrompt || req.body?.generatePrompt || req.body?.prompt;
       const g = await callColabGenerate(backend, {
         prompt: genPrompt,
-        model: req.body?.generateModel || 'stabilityai/sdxl-turbo',
-        width: req.body?.width || 512,
-        height: req.body?.height || 512,
-        steps: req.body?.steps || 4,
+        model: req.body?.generateModel || 'Lightricks/LTX-Video',
+        mediaType: req.body?.mediaType || 'auto',
+        width: req.body?.width || 704,
+        height: req.body?.height || 480,
+        steps: req.body?.steps || 20,
+        numFrames: req.body?.numFrames || 33,
+        fps: req.body?.fps || 16,
       });
-      imageDataUrl = g.imageDataUrl;
-      savedDrivePath = g.savedDrivePath || '';
+      mediaType = g.mediaType || 'image';
+      imageDataUrl = g.imageDataUrl || '';
+      videoDataUrl = g.videoDataUrl || '';
     }
-    return res.json({ ok: true, analysis, extractedPrompt, imageDataUrl, savedDrivePath });
+    return res.json({ ok: true, analysis, extractedPrompt, mediaType, imageDataUrl, videoDataUrl });
   } catch (err) {
     return res.status(err.status || 502).json({ error: err.message });
   }

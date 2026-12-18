@@ -3,135 +3,174 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Cloud Studio — 多模态量化分析 · ComfyUI · Google Drive</title>
+  <title>AI Cloud Studio — 云端可视化多模态工作流</title>
   <style>
     :root {
-      --bg: #0b0e14;
-      --panel: #121722;
-      --card: #171d2b;
-      --border: rgba(255,255,255,0.09);
+      --bg: #090c12;
+      --panel: #111622;
+      --card: #161c2a;
+      --node-bg: #151b28;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-active: #38bdf8;
       --text: #f1f5f9;
       --muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
+      --blue: #3b82f6;
+      --blue-hover: #2563eb;
       --cyan: #22d3ee;
       --green: #22c55e;
+      --amber: #f59e0b;
       --red: #f43f5e;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text);
       font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      overflow: hidden;
+      overflow: hidden; user-select: none;
     }
     .app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* Topbar */
     .topbar {
-      height: 54px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
-      padding: 0 16px; background: rgba(18, 23, 34, 0.96); border-bottom: 1px solid var(--border);
-      gap: 12px;
+      height: 56px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 18px; background: rgba(17, 22, 34, 0.96); border-bottom: 1px solid var(--border); gap: 12px; z-index: 20;
     }
-    .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 14px; letter-spacing: -0.01em; }
-    .brand-badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: rgba(34,211,238,0.14); color: var(--cyan); border: 1px solid rgba(34,211,238,0.28); }
-    .tabs { display: flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.04); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
-    .tab-btn {
-      border: none; background: transparent; color: var(--muted); padding: 6px 13px;
-      border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s;
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; letter-spacing: -0.02em; }
+    .live-dot {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+      padding: 3px 9px; border-radius: 999px; background: rgba(34,197,94,0.12); color: #86efac; border: 1px solid rgba(34,197,94,0.3);
     }
-    .tab-btn:hover { color: var(--text); }
-    .tab-btn.active { background: var(--accent); color: #fff; box-shadow: 0 2px 10px rgba(59,130,246,0.35); }
+    .live-dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .nav-tabs { display: flex; gap: 4px; background: rgba(255,255,255,0.04); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+    .nav-tab {
+      border: none; background: transparent; color: var(--muted); padding: 6px 14px; border-radius: 7px;
+      font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s;
+    }
+    .nav-tab.active { background: rgba(59,130,246,0.22); color: #fff; border: 1px solid rgba(59,130,246,0.4); }
     .top-actions { display: flex; align-items: center; gap: 8px; }
     .btn {
       border: 1px solid var(--border); background: rgba(255,255,255,0.05); color: var(--text);
-      padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+      padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
       display: inline-flex; align-items: center; gap: 6px; text-decoration: none; transition: all .15s;
     }
     .btn:hover { background: rgba(255,255,255,0.12); }
-    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .btn-primary:hover { background: var(--accent-hover); }
-    .btn-danger { background: rgba(244,63,94,0.14); border-color: rgba(244,63,94,0.35); color: #fda4af; }
-    .btn-danger:hover { background: rgba(244,63,94,0.25); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, #2563eb, #0ea5e9); border-color: transparent; color: #fff; box-shadow: 0 4px 16px rgba(37,99,235,0.35); }
+    .btn-primary:hover { filter: brightness(1.08); }
     .btn-cyan { background: rgba(34,211,238,0.12); border-color: rgba(34,211,238,0.35); color: #a5f3fc; }
+    .btn-danger { background: rgba(244,63,94,0.14); border-color: rgba(244,63,94,0.35); color: #fda4af; }
 
+    /* Main Layout */
     .main { flex: 1; min-height: 0; position: relative; }
     .view { display: none; height: 100%; width: 100%; }
     .view.active { display: flex; }
 
-    /* Tab 1: Multimodal Analysis */
-    .sidebar {
-      width: 330px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--border);
-      padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+    /* Visual Workflow Canvas */
+    .canvas-wrap {
+      flex: 1; position: relative; overflow: hidden;
+      background-color: var(--bg);
+      background-image: radial-gradient(rgba(148,163,184,0.16) 1px, transparent 1px);
+      background-size: 24px 24px;
     }
-    .card {
-      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px;
+    .canvas-toolbar {
+      position: absolute; top: 14px; left: 16px; z-index: 10; display: flex; flex-wrap: wrap; gap: 8px;
+      background: rgba(17,22,34,0.88); backdrop-filter: blur(10px); padding: 6px 8px;
+      border-radius: 12px; border: 1px solid var(--border);
     }
-    .card-title { font-size: 12px; font-weight: 700; color: #e2e8f0; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
-    .label { display: block; font-size: 11px; color: var(--muted); margin: 8px 0 4px; }
+    .tpl-btn {
+      border: 1px solid transparent; background: rgba(255,255,255,0.04); color: var(--muted);
+      padding: 5px 10px; border-radius: 7px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .tpl-btn:hover { color: var(--text); background: rgba(255,255,255,0.09); }
+    .tpl-btn.active { background: rgba(56,189,248,0.16); color: #bae6fd; border-color: rgba(56,189,248,0.4); }
+
+    #wires-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+    .wire { fill: none; stroke: rgba(148,163,184,0.35); stroke-width: 2.5; transition: stroke .2s; }
+    .wire.active { stroke: var(--cyan); filter: drop-shadow(0 0 6px rgba(34,211,238,0.55)); stroke-dasharray: 7 5; animation: dash 1.2s linear infinite; }
+    .wire.done { stroke: var(--green); }
+    @keyframes dash { to { stroke-dashoffset: -24; } }
+
+    .node {
+      position: absolute; width: 255px; background: var(--node-bg); border: 1.5px solid var(--border);
+      border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,0.42); z-index: 2; cursor: grab;
+      transition: border-color .15s, box-shadow .15s, opacity .2s;
+    }
+    .node:active { cursor: grabbing; }
+    .node.selected { border-color: var(--border-active); box-shadow: 0 0 0 3px rgba(56,189,248,0.18), 0 16px 36px rgba(0,0,0,0.5); }
+    .node.disabled { opacity: 0.42; }
+    .node-head {
+      display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
+      border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 700;
+      border-radius: 12px 12px 0 0; background: rgba(255,255,255,0.02);
+    }
+    .node-badge {
+      font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+      background: rgba(148,163,184,0.14); color: var(--muted);
+    }
+    .node-badge.running { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+    .node-badge.done { background: rgba(34,197,94,0.18); color: #86efac; }
+    .node-badge.error { background: rgba(244,63,94,0.2); color: #fda4af; }
+    .node-body { padding: 10px 12px; font-size: 11px; color: var(--muted); line-height: 1.5; }
+    .node-meta { color: #e2e8f0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
+    .node-thumb { width: 100%; height: 110px; object-fit: cover; border-radius: 8px; margin-top: 6px; border: 1px solid var(--border); background: #0b0e14; }
+    .node-snippet {
+      margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: rgba(0,0,0,0.28);
+      color: #cbd5e1; font-size: 11px; max-height: 76px; overflow: hidden; display: -webkit-box;
+      -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+    }
+    .port {
+      position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%;
+      background: #1e293b; border: 2px solid var(--cyan); transform: translateY(-50%);
+    }
+    .port-in { left: -7px; }
+    .port-out { right: -7px; }
+
+    /* Right Inspector */
+    .inspector {
+      width: 370px; flex-shrink: 0; background: var(--panel); border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; overflow-y: auto; padding: 18px; gap: 14px; user-select: text;
+    }
+    .sec-title { font-size: 14px; font-weight: 800; display: flex; align-items: center; justify-content: space-between; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .label { display: block; font-size: 11px; color: var(--muted); margin: 10px 0 4px; font-weight: 600; }
     .input, .select, .textarea {
       width: 100%; background: #0c1018; border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 8px; color: var(--text); padding: 8px 10px; font-size: 12px; outline: none;
+      border-radius: 8px; color: var(--text); padding: 8px 10px; font-size: 12px; outline: none; font-family: inherit;
     }
-    .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); }
+    .input:focus, .select:focus, .textarea:focus { border-color: var(--border-active); }
+    .dropzone {
+      border: 1.5px dashed rgba(56,189,248,0.4); border-radius: 10px; padding: 14px; text-align: center;
+      cursor: pointer; background: rgba(56,189,248,0.05); font-size: 12px; color: #bae6fd; transition: all .15s;
+    }
+    .dropzone:hover { background: rgba(56,189,248,0.11); }
+    .result-box {
+      background: #0b0f17; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      font-size: 12px; line-height: 1.65; color: #e2e8f0; white-space: pre-wrap; max-height: 280px; overflow-y: auto;
+    }
     .row { display: flex; align-items: center; gap: 8px; }
-    .bar { height: 6px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin-top: 6px; }
-    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--accent)); transition: width .3s; }
 
-    .chat-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
-    .chat-header {
-      padding: 12px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between;
-      background: rgba(18,23,34,0.6);
+    /* View 2: Drive */
+    .drive-view { flex-direction: column; padding: 24px; overflow-y: auto; gap: 16px; user-select: text; }
+    .drive-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+    .drive-item {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+      display: flex; flex-direction: column; gap: 8px;
     }
-    .chat-messages {
-      flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 16px;
-    }
-    .msg { max-width: 820px; padding: 14px 16px; border-radius: 14px; font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
-    .msg-user { align-self: flex-end; background: #1e3a8a; border: 1px solid rgba(59,130,246,0.4); color: #eff6ff; }
-    .msg-ai { align-self: flex-start; background: var(--card); border: 1px solid var(--border); color: var(--text); }
-    .msg-img { max-width: 260px; max-height: 180px; border-radius: 8px; margin-bottom: 8px; display: block; border: 1px solid var(--border); }
-    .msg-actions { display: flex; gap: 8px; margin-top: 10px; }
-
-    .composer {
-      padding: 14px 20px; border-top: 1px solid var(--border); background: var(--panel);
-      display: flex; flex-direction: column; gap: 10px;
-    }
-    .preset-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chip {
-      font-size: 11px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.05);
-      border: 1px solid var(--border); color: var(--muted); cursor: pointer;
-    }
-    .chip:hover { color: var(--text); border-color: rgba(255,255,255,0.22); }
-    .composer-row { display: flex; gap: 10px; align-items: flex-end; }
-    .upload-preview { display: none; align-items: center; gap: 10px; background: var(--card); padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); width: fit-content; }
-    .upload-preview img { width: 42px; height: 42px; object-fit: cover; border-radius: 6px; }
-
-    /* Tab 2: ComfyUI */
-    .comfy-view { flex-direction: column; }
-    .comfy-bar {
-      padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px;
-    }
-    #comfy-frame { flex: 1; border: none; width: 100%; height: 100%; background: #141414; }
-
-    /* Tab 3: Google Drive */
-    .drive-view { flex-direction: column; padding: 20px; overflow-y: auto; gap: 16px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
-    .file-list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
-    .file-item {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 10px 12px; background: #0f131c; border: 1px solid var(--border); border-radius: 8px; font-size: 12px;
-    }
-    .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
-    .media-card { background: #0f131c; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; padding: 8px; }
-    .media-card video, .media-card img { width: 100%; height: 140px; object-fit: cover; border-radius: 6px; background: #000; }
+    .drive-item img { width: 100%; height: 140px; object-fit: cover; border-radius: 8px; background: #0b0e14; }
 
     /* Modal */
     .modal-bg {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.65); backdrop-filter: blur(5px);
-      display: none; align-items: center; justify-content: center; z-index: 1000;
+      position: fixed; inset: 0; background: rgba(0,0,0,0.68); backdrop-filter: blur(5px);
+      display: none; align-items: center; justify-content: center; z-index: 100; user-select: text;
     }
     .modal {
-      width: 520px; max-width: 94vw; background: var(--panel); border: 1px solid var(--border);
+      width: 460px; max-width: 92vw; background: var(--panel); border: 1px solid var(--border);
       border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.55);
-      max-height: 90vh; overflow-y: auto;
+    }
+    .toast {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 200;
+      background: #1e293b; border: 1px solid rgba(56,189,248,0.45); color: #f8fafc;
+      padding: 10px 16px; border-radius: 10px; font-size: 12px; font-weight: 600;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.5); display: none;
     }
   </style>
 </head>
@@ -139,294 +178,680 @@
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <span>☁️ AI Cloud Studio</span>
-        <span class="brand-badge">llama.cpp · ComfyUI · Google Drive</span>
+        <span>✦ AI Cloud Studio</span>
+        <span class="live-dot">后端常驻运行</span>
       </div>
-      <nav class="tabs">
-        <button class="tab-btn active" data-tab="multimodal" id="tab-multimodal">🧠 多模态分析 (llama.cpp)</button>
-        <button class="tab-btn" data-tab="comfy" id="tab-comfy">🎨 ComfyUI 生图/生视频</button>
-        <button class="tab-btn" data-tab="drive" id="tab-drive">📁 Google Drive & 权重库</button>
+
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-view="canvas" id="nav-canvas">🔀 可视化工作流</button>
+        <button class="nav-tab" data-view="drive" id="nav-drive">☁️ Google Drive 云盘</button>
       </nav>
+
       <div class="top-actions">
-        <button class="btn" id="btn-auth">👤 Google 登录</button>
-        <button class="btn btn-cyan" id="btn-backend">⚡ 连接算力后端</button>
+        <button class="btn" id="btn-hf-modal">🔑 配置 HF Token</button>
+        <button class="btn btn-cyan" id="btn-google-auth">👤 Google 登录 & 云盘</button>
+        <button class="btn btn-primary" id="btn-run-all">▶ 一键运行全流程</button>
       </div>
     </header>
 
     <main class="main">
-      <!-- TAB 1: MULTIMODAL ANALYSIS (LLAMA.CPP + HF GGUF) -->
-      <section class="view active" id="view-multimodal">
-        <aside class="sidebar">
-          <div class="card">
-            <div class="card-title">
-              <span>🦙 Hugging Face 量化模型 (GGUF)</span>
-              <span id="engine-pill" style="font-size:10px;color:#94a3b8;">离线</span>
-            </div>
-            <label class="label">预设多模态模型（图像 + 文字）</label>
-            <select class="select" id="hf-preset">
-              <option value="unsloth/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M">Qwen2.5-VL 7B · Q4_K_M（T4 极速推荐）</option>
-              <option value="unsloth/Qwen3-VL-8B-Instruct-GGUF:Q4_K_M">Qwen3-VL 8B · Q4_K_M（最新多模态）</option>
-              <option value="unsloth/gemma-3-12b-it-GGUF:Q4_K_M">Gemma 3 12B · Q4_K_M（Google 视觉模型）</option>
-              <option value="unsloth/MiniCPM-V-2_6-gguf:Q4_K_M">MiniCPM-V 2.6 · Q4_K_M（轻量 OCR/分析）</option>
-              <option value="">自定义 Hugging Face GGUF 仓库...</option>
-            </select>
-            <label class="label">自定义 HF 仓库（如 org/repo:Q4_K_M，留空用上方预设）</label>
-            <input class="input" id="hf-custom" placeholder="例：bartowski/Qwen2.5-14B-Instruct-GGUF:Q4_K_M" />
-            <div class="row">
-              <div style="flex:1;">
-                <label class="label">上下文长度</label>
-                <select class="select" id="llama-ctx">
-                  <option value="4096">4096</option>
-                  <option value="8192" selected>8192</option>
-                  <option value="16384">16384</option>
-                </select>
-              </div>
-              <div style="flex:1;">
-                <label class="label">KV-Cache 量化</label>
-                <select class="select" id="llama-kv">
-                  <option value="q8_0" selected>q8_0 (省显存推荐)</option>
-                  <option value="q4_0">q4_0 (极限省显存)</option>
-                  <option value="f16">f16 (原精度)</option>
-                </select>
-              </div>
-            </div>
-            <label class="label">HF Token（仅私有/受限模型需要，可选）</label>
-            <input class="input" id="hf-token" type="password" placeholder="hf_..." />
-            <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin-top:8px;">
-              <input type="checkbox" id="llama-fa" checked /> 启用 Flash Attention 推理加速
-            </label>
-            <div class="row" style="margin-top:12px;">
-              <button class="btn btn-primary" id="btn-start-llama" style="flex:1;justify-content:center;">🚀 启动 / 切换模型</button>
-              <button class="btn btn-danger" id="btn-stop-engine" title="释放全部 GPU 显存">🧹</button>
-            </div>
-            <div id="llama-status-msg" style="font-size:11px;color:var(--muted);margin-top:10px;line-height:1.5;">
-              所有模型权重由后端直接缓存至 Google Drive，绝不下载到你的电脑本地。
-            </div>
+      <!-- VIEW 1: VISUAL NODE WORKFLOW -->
+      <section class="view active" id="view-canvas">
+        <div class="canvas-wrap" id="canvas-wrap">
+          <div class="canvas-toolbar">
+            <button class="tpl-btn active" data-tpl="full" id="tpl-full">✨ 全流程：图文分析 → 生图 → 存云盘</button>
+            <button class="tpl-btn" data-tpl="analyze" id="tpl-analyze">🔍 仅多模态分析</button>
+            <button class="tpl-btn" data-tpl="generate" id="tpl-generate">🎨 仅极速生图</button>
+            <button class="tpl-btn" id="btn-reset-layout">↺ 重置布局</button>
           </div>
 
-          <div class="card">
-            <div class="card-title">
-              <span>📊 后端算力与 Google Drive 状态</span>
-              <button class="btn" id="btn-refresh-status" style="padding:3px 8px;font-size:11px;">刷新</button>
-            </div>
-            <div id="gpu-stats-box" style="font-size:12px;color:#cbd5e1;line-height:1.6;">
-              <div>GPU：<b>未连接后端</b></div>
-              <div style="color:var(--muted);font-size:11px;margin-top:4px;">点击右上角「⚡ 连接算力后端」一键接入 GPU 与 Google Drive。</div>
-            </div>
-          </div>
-        </aside>
+          <svg id="wires-svg"></svg>
 
-        <div class="chat-area">
-          <div class="chat-header">
-            <div>
-              <div style="font-size:14px;font-weight:700;">多模态图像 / 文字分析工坊</div>
-              <div style="font-size:11px;color:var(--muted);">上传图片或输入文字 → 后端量化模型高速分析 → 一键将提示词发送到 ComfyUI 生图/生视频</div>
+          <!-- Node 1: Input -->
+          <div class="node selected" id="node-input" data-id="input" style="left:48px;top:120px;">
+            <div class="node-head">
+              <span>📥 1. 图像 / 文字输入</span>
+              <span class="node-badge" id="badge-input">就绪</span>
             </div>
-            <button class="btn" id="btn-clear-chat">清空对话</button>
+            <div class="node-body" id="body-input">
+              <div class="node-meta">点击右侧上传图片或输入提示词</div>
+              <div class="node-snippet" id="preview-input-text">请详细分析这张图片的风格、构图与光影，并生成一段可用于 FLUX 的英文提示词。</div>
+            </div>
+            <div class="port port-out"></div>
           </div>
 
-          <div class="chat-messages" id="chat-messages">
-            <div class="msg msg-ai">👋 欢迎使用 <b>AI Cloud Studio</b>！
-
-1. 点击右上角 <b>👤 Google 登录</b> + <b>⚡ 连接算力后端</b>（后端挂载 Google Drive 后自动配对，无需复制代码）；
-2. 在左侧选好 Hugging Face 量化模型，点 <b>🚀 启动 / 切换模型</b>（权重自动存入 Google Drive）；
-3. 在下方上传图片或输入文字，即可进行多模态分析，并一键将提炼出的提示词送到 <b>🎨 ComfyUI 生图/生视频</b> 画布。</div>
+          <!-- Node 2: Multimodal Analysis -->
+          <div class="node" id="node-analyze" data-id="analyze" style="left:360px;top:95px;">
+            <div class="port port-in"></div>
+            <div class="node-head">
+              <span>🧠 2. 多模态分析 (HF)</span>
+              <span class="node-badge" id="badge-analyze">待命</span>
+            </div>
+            <div class="node-body">
+              <div class="node-meta" id="meta-analyze">Qwen/Qwen2.5-VL-7B-Instruct</div>
+              <div>输入图像 + 文字 → 深度分析并提炼英文 Prompt</div>
+              <div class="node-snippet" id="preview-analyze" style="display:none;"></div>
+            </div>
+            <div class="port port-out"></div>
           </div>
 
-          <div class="composer">
-            <div class="preset-chips">
-              <span class="chip" data-prompt="请详细分析这张图片的构图、主体、光影、材质与艺术风格，并额外输出一段可直接用于 ComfyUI / 视频生成模型的高质量英文提示词。">🔍 图生提示词（联动 ComfyUI）</span>
-              <span class="chip" data-prompt="请根据这张参考图，设计一个 5 秒电影级运镜视频分镜脚本（含镜头运动、光影变化和英文 Prompt）。">🎬 生成视频分镜脚本</span>
-              <span class="chip" data-prompt="请提取这张图片中的全部文字信息，并做结构化总结。">📝 图像 OCR 与总结</span>
+          <!-- Node 3: Image Generation -->
+          <div class="node" id="node-generate" data-id="generate" style="left:675px;top:95px;">
+            <div class="port port-in"></div>
+            <div class="node-head">
+              <span>🎨 3. 图像生成 (HF)</span>
+              <span class="node-badge" id="badge-generate">待命</span>
             </div>
-            <div class="upload-preview" id="upload-preview">
-              <img id="upload-thumb" src="" alt="preview" />
-              <span id="upload-name" style="font-size:11px;color:var(--muted);"></span>
-              <button class="btn btn-danger" id="btn-remove-img" style="padding:2px 6px;font-size:10px;">移除</button>
+            <div class="node-body">
+              <div class="node-meta" id="meta-generate">black-forest-labs/FLUX.1-schnell</div>
+              <div>接收提炼提示词 → 秒级生成高清图像</div>
+              <img class="node-thumb" id="preview-generate-img" style="display:none;" alt="generated" />
             </div>
-            <div class="composer-row">
-              <input type="file" id="img-file-input" accept="image/*" style="display:none;" />
-              <button class="btn" id="btn-pick-img" style="height:40px;">🖼️ 上传图片</button>
-              <textarea class="textarea" id="chat-input" rows="2" placeholder="输入问题、分析指令，或上传图片后点击发送..." style="flex:1;resize:none;"></textarea>
-              <button class="btn btn-primary" id="btn-send-chat" style="height:40px;padding:0 18px;">发送分析</button>
+            <div class="port port-out"></div>
+          </div>
+
+          <!-- Node 4: Google Drive Archive -->
+          <div class="node" id="node-drive" data-id="drive" style="left:360px;top:370px;">
+            <div class="port port-in"></div>
+            <div class="node-head">
+              <span>☁️ 4. Google Drive 归档</span>
+              <span class="node-badge" id="badge-drive">待命</span>
+            </div>
+            <div class="node-body">
+              <div class="node-meta">Google Drive / AI_Cloud_Studio</div>
+              <div id="preview-drive">登录 Google 账号后自动将分析报告与生成图像归档到你的云盘。</div>
             </div>
           </div>
         </div>
+
+        <aside class="inspector" id="inspector"></aside>
       </section>
 
-      <!-- TAB 2: OFFICIAL COMFYUI -->
-      <section class="view comfy-view" id="view-comfy">
-        <div class="comfy-bar">
-          <div class="row">
-            <b>🎨 原版 ComfyUI 生图 / 生视频画布</b>
-            <span id="comfy-engine-hint" style="color:var(--muted);">（点击右侧按钮可在后端自动释放 llama.cpp 显存并启动 ComfyUI，models 目录软链接至 Google Drive）</span>
-          </div>
-          <div class="row">
-            <button class="btn btn-primary" id="btn-start-comfy">⚡ 启动 / 切换至 ComfyUI 引擎</button>
-            <a class="btn" href="/comfy" target="_blank">↗️ 新窗口全屏打开</a>
-          </div>
-        </div>
-        <iframe id="comfy-frame" data-src="/comfy"></iframe>
-      </section>
-
-      <!-- TAB 3: GOOGLE DRIVE & MODEL HUB -->
+      <!-- VIEW 2: GOOGLE DRIVE ASSETS -->
       <section class="view drive-view" id="view-drive">
         <div class="row" style="justify-content:space-between;">
           <div>
-            <h2 style="margin:0;font-size:18px;">📁 Google Drive 云盘模型库与输出画廊</h2>
-            <div style="font-size:12px;color:var(--muted);margin-top:4px;">所有下载由 GPU 后端直接写入你的 Google Drive，彻底避免下载到电脑本地或临时盘丢失</div>
+            <h2 style="margin:0;font-size:18px;">☁️ Google Drive 云盘资产（AI_Cloud_Studio）</h2>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">网页内 Google 登录一键直连你的云盘，所有生成的图像与分析报告自动持久保存，不占本地空间</div>
           </div>
-          <button class="btn btn-primary" id="btn-refresh-drive">🔄 刷新网盘列表</button>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-title">⬇️ 服务端直下任意权重到 Google Drive（不经过本地浏览器）</div>
-            <label class="label">Hugging Face / Civitai 权重直链（.gguf / .safetensors）</label>
-            <input class="input" id="dl-url" placeholder="https://huggingface.co/.../resolve/main/model-Q4_K_M.gguf" />
-            <div class="row">
-              <div style="flex:1;">
-                <label class="label">保存目录（Google Drive 内）</label>
-                <select class="select" id="dl-folder">
-                  <option value="llama_cache">llama_cache（llama.cpp 量化权重）</option>
-                  <option value="unet">comfy_models/unet（ComfyUI GGUF）</option>
-                  <option value="diffusion_models">comfy_models/diffusion_models</option>
-                  <option value="checkpoints">comfy_models/checkpoints</option>
-                  <option value="text_encoders">comfy_models/text_encoders</option>
-                  <option value="vae">comfy_models/vae</option>
-                  <option value="loras">comfy_models/loras</option>
-                </select>
-              </div>
-              <div style="flex:1;">
-                <label class="label">自定义文件名（留空自动识别）</label>
-                <input class="input" id="dl-name" placeholder="自动识别" />
-              </div>
-            </div>
-            <button class="btn btn-primary" id="btn-dl-drive" style="width:100%;justify-content:center;margin-top:12px;">☁️ 后台直接下载到 Google Drive</button>
-            <div id="dl-tasks-box" style="margin-top:10px;font-size:11px;color:var(--muted);"></div>
-          </div>
-
-          <div class="card">
-            <div class="card-title">
-              <span>📦 Google Drive 已有权重文件</span>
-              <span id="drive-cap" style="font-size:11px;color:var(--cyan);">未连接</span>
-            </div>
-            <div class="file-list" id="drive-models-list">
-              <div style="font-size:12px;color:var(--muted);">连接已挂载 Google Drive 的后端后自动列出网盘权重。</div>
-            </div>
+          <div class="row">
+            <button class="btn btn-primary" id="btn-refresh-drive">🔄 刷新云盘文件</button>
           </div>
         </div>
-
-        <div class="card">
-          <div class="card-title">🎬 Google Drive 输出视频 / 图片预览（outputs）</div>
-          <div class="media-grid" id="drive-outputs-grid">
-            <div style="font-size:12px;color:var(--muted);">暂无输出文件（连接后端后自动加载）。</div>
-          </div>
+        <div class="drive-grid" id="drive-files-grid">
+          <div style="font-size:13px;color:var(--muted);">请先点击右上角「👤 Google 登录 & 云盘」授权后即可查看云盘文件。</div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- MODAL: BACKEND & GOOGLE ACCOUNT -->
-  <div class="modal-bg" id="backend-modal">
+  <!-- MODAL: HF TOKEN -->
+  <div class="modal-bg" id="hf-modal">
     <div class="modal">
-      <div class="row" style="justify-content:space-between;margin-bottom:14px;">
-        <div>
-          <div style="font-size:16px;font-weight:700;">⚡ 连接 GPU 算力后端 & Google 账号自动配对</div>
-          <div style="font-size:11px;color:var(--muted);">登录 Google 账号后启动后端节点，网站将自动发现并直连你的 GPU 与 Google Drive</div>
-        </div>
-        <button class="btn" id="btn-close-modal">关闭</button>
+      <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+        <div style="font-size:15px;font-weight:700;">🔑 配置 Hugging Face 推理 Token</div>
+        <button class="btn" id="btn-close-hf">关闭</button>
       </div>
-
-      <div class="card" style="margin-bottom:12px;border-color:rgba(56,189,248,0.35);background:rgba(14,165,233,0.08);">
-        <div class="card-title">步骤 1：登录 Google 账号并启动云盘算力节点</div>
-        <div id="modal-auth-status" style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">尚未登录 Google 账号</div>
-        <div class="row">
-          <button class="btn btn-primary" id="btn-modal-signin" style="flex:1;justify-content:center;">🔵 使用 Google 账号登录</button>
-          <a class="btn btn-cyan" id="btn-launch-colab" href="https://colab.research.google.com/github/wzmzero/colab_ws/blob/main/ComfyUI_CloudDrive_Plugin.ipynb" target="_blank" rel="noopener noreferrer" style="flex:1;justify-content:center;">🚀 启动 Colab 算力节点</a>
-        </div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:12px;">
+        常驻云端后端通过 Hugging Face Inference Router 直接调度 7B~72B 多模态模型与 FLUX 生图。Token 会加密保存在你的浏览器 HttpOnly Cookie 中，仅配置一次即可长期使用。
       </div>
-
-      <div class="card">
-        <div class="card-title">步骤 2：手动填写后端地址（自动配对未生效时备选）</div>
-        <input class="input" id="modal-be-url" placeholder="https://xxxx.trycloudflare.com" />
-        <div class="row" style="margin-top:10px;">
-          <button class="btn btn-primary" id="btn-save-be" style="flex:1;justify-content:center;">保存并连接</button>
-          <button class="btn btn-danger" id="btn-clear-be">断开连接</button>
-        </div>
+      <label class="label">Hugging Face Access Token（hf_...）</label>
+      <input class="input" id="hf-token-input" type="password" placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxx" />
+      <div class="row" style="margin-top:14px;">
+        <button class="btn btn-primary" id="btn-save-hf" style="flex:1;justify-content:center;">保存并启用云端推理</button>
+        <button class="btn btn-danger" id="btn-clear-hf">清除</button>
       </div>
     </div>
   </div>
 
+  <div class="toast" id="toast"></div>
+
   <script type="module">
     const $ = (id) => document.getElementById(id);
 
-    // Tabs
-    document.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
-        btn.classList.add('active');
-        const tab = btn.dataset.tab;
-        $(`view-${tab}`).classList.add('active');
-        if (tab === 'comfy') {
-          const frame = $('comfy-frame');
-          if (!frame.getAttribute('src')) frame.setAttribute('src', frame.dataset.src);
-        }
-        if (tab === 'drive') loadDriveInventory();
-      });
-    });
+    const state = {
+      selectedNode: 'input',
+      template: 'full',
+      hfConfigured: false,
+      googleUser: null,
+      googleAccessToken: '',
+      input: {
+        prompt: '请详细分析这张图片的风格、构图与光影，并生成一段可用于 FLUX 的高质量英文提示词。',
+        imageDataUrl: '',
+        imageName: '',
+      },
+      analyze: {
+        enabled: true,
+        model: 'Qwen/Qwen2.5-VL-7B-Instruct',
+        customModel: '',
+        temperature: 0.6,
+        resultText: '',
+        extractedPrompt: '',
+      },
+      generate: {
+        enabled: true,
+        model: 'black-forest-labs/FLUX.1-schnell',
+        customModel: '',
+        useAnalyzedPrompt: true,
+        manualPrompt: 'cinematic futuristic neon city in rain, ultra detailed, 8k photography',
+        width: 1024,
+        height: 1024,
+        steps: 4,
+        imageDataUrl: '',
+      },
+      drive: {
+        enabled: true,
+        autoSaveReport: true,
+        autoSaveImage: true,
+        savedFiles: [],
+      },
+    };
 
-    // Firebase Google Auth + Auto-Pairing
-    let fbAuth = null, fbProvider = null, fbSignIn = null, fbSignOut = null, currentUser = null;
+    const EDGES = [
+      ['input', 'analyze'],
+      ['analyze', 'generate'],
+      ['generate', 'drive'],
+      ['analyze', 'drive'],
+    ];
 
-    function renderAuthUI() {
-      const topBtn = $('btn-auth');
-      const statusEl = $('modal-auth-status');
-      const modalBtn = $('btn-modal-signin');
-      if (currentUser?.email) {
-        topBtn.textContent = `👤 ${currentUser.email.split('@')[0]}`;
-        statusEl.innerHTML = `✅ 已登录：<b>${currentUser.email}</b>（网站正自动监测该账号启动的 GPU 后端）`;
-        modalBtn.textContent = '退出登录';
-      } else {
-        topBtn.textContent = '👤 Google 登录';
-        statusEl.textContent = '登录 Google 账号后，可与 Colab GPU 后端自动配对，免手动复制隧道地址。';
-        modalBtn.textContent = '🔵 使用 Google 账号登录';
+    function showToast(msg, ms = 3000) {
+      const t = $('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => (t.style.display = 'none'), ms);
+    }
+
+    function setBadge(id, status, text) {
+      const el = $(`badge-${id}`);
+      if (!el) return;
+      el.className = `node-badge ${status}`;
+      el.textContent = text;
+    }
+
+    // Draw SVG Bezier curves between nodes
+    function drawWires(activeEdge = '') {
+      const svg = $('wires-svg');
+      const wrapRect = $('canvas-wrap').getBoundingClientRect();
+      svg.innerHTML = '';
+      for (const [fromId, toId] of EDGES) {
+        const fromEl = $(`node-${fromId}`);
+        const toEl = $(`node-${toId}`);
+        if (!fromEl || !toEl) continue;
+        const a = fromEl.getBoundingClientRect();
+        const b = toEl.getBoundingClientRect();
+        const x1 = a.right - wrapRect.left;
+        const y1 = a.top + a.height / 2 - wrapRect.top;
+        const x2 = b.left - wrapRect.left;
+        const y2 = b.top + b.height / 2 - wrapRect.top;
+        const dx = Math.max(60, Math.abs(x2 - x1) * 0.5);
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+        let cls = 'wire';
+        if (activeEdge === `${fromId}->${toId}`) cls += ' active';
+        path.setAttribute('class', cls);
+        svg.appendChild(path);
       }
     }
 
-    async function discoverColab(autoConnect = true) {
-      if (!currentUser) return;
-      try {
-        const token = await currentUser.getIdToken();
-        const r = await fetch(`/api/cloud/colab/discover?autoconnect=${autoConnect ? '1' : '0'}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!r.ok) return;
-        const d = await r.json();
-        if (d.autoConnected) {
-          await refreshStatus();
-        }
-      } catch {}
+    // Draggable nodes
+    document.querySelectorAll('.node').forEach((nodeEl) => {
+      let dragging = false, startX = 0, startY = 0, origL = 0, origT = 0;
+      nodeEl.addEventListener('pointerdown', (e) => {
+        selectNode(nodeEl.dataset.id);
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        origL = parseFloat(nodeEl.style.left) || 0;
+        origT = parseFloat(nodeEl.style.top) || 0;
+        nodeEl.setPointerCapture(e.pointerId);
+      });
+      nodeEl.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        nodeEl.style.left = `${Math.max(12, origL + e.clientX - startX)}px`;
+        nodeEl.style.top = `${Math.max(68, origT + e.clientY - startY)}px`;
+        drawWires();
+      });
+      nodeEl.addEventListener('pointerup', () => { dragging = false; });
+    });
+
+    function selectNode(id) {
+      state.selectedNode = id;
+      document.querySelectorAll('.node').forEach((n) => n.classList.toggle('selected', n.dataset.id === id));
+      renderInspector();
     }
 
+    function applyTemplate(tpl) {
+      state.template = tpl;
+      document.querySelectorAll('.tpl-btn[data-tpl]').forEach((b) => b.classList.toggle('active', b.dataset.tpl === tpl));
+      state.analyze.enabled = tpl === 'full' || tpl === 'analyze';
+      state.generate.enabled = tpl === 'full' || tpl === 'generate';
+      state.generate.useAnalyzedPrompt = tpl === 'full';
+      $('node-analyze').classList.toggle('disabled', !state.analyze.enabled);
+      $('node-generate').classList.toggle('disabled', !state.generate.enabled);
+      renderInspector();
+      drawWires();
+    }
+    document.querySelectorAll('.tpl-btn[data-tpl]').forEach((b) => {
+      b.onclick = () => applyTemplate(b.dataset.tpl);
+    });
+    $('btn-reset-layout').onclick = () => {
+      $('node-input').style.left = '48px'; $('node-input').style.top = '120px';
+      $('node-analyze').style.left = '360px'; $('node-analyze').style.top = '95px';
+      $('node-generate').style.left = '675px'; $('node-generate').style.top = '95px';
+      $('node-drive').style.left = '360px'; $('node-drive').style.top = '370px';
+      drawWires();
+    };
+
+    // Inspector UI per selected node
+    function renderInspector() {
+      const box = $('inspector');
+      const id = state.selectedNode;
+
+      if (id === 'input') {
+        box.innerHTML = `
+          <div class="sec-title"><span>📥 节点 1：图像 / 文字输入</span></div>
+          <div class="card">
+            <label class="label">上传参考图像（可选，用于多模态视觉分析）</label>
+            <input type="file" id="ins-file" accept="image/*" style="display:none;" />
+            <div class="dropzone" id="ins-drop">
+              ${state.input.imageDataUrl
+                ? `<img src="${state.input.imageDataUrl}" style="max-width:100%;max-height:150px;border-radius:8px;" /><div style="margin-top:6px;">${state.input.imageName}（点击更换）</div>`
+                : '🖼️ 点击选择图片（支持 PNG / JPG / WEBP）'}
+            </div>
+            ${state.input.imageDataUrl ? `<button class="btn btn-danger" id="ins-clear-img" style="width:100%;justify-content:center;margin-top:8px;">移除已上传图片</button>` : ''}
+
+            <label class="label">文字指令 / 提示词</label>
+            <textarea class="textarea" id="ins-prompt" rows="5">${state.input.prompt}</textarea>
+            <button class="btn btn-primary" id="ins-run-from-input" style="width:100%;justify-content:center;margin-top:12px;">▶ 立即运行工作流</button>
+          </div>
+        `;
+        $('ins-drop').onclick = () => $('ins-file').click();
+        $('ins-file').onchange = (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          const rd = new FileReader();
+          rd.onload = () => {
+            state.input.imageDataUrl = rd.result;
+            state.input.imageName = f.name;
+            updateNodeInputPreview();
+            renderInspector();
+          };
+          rd.readAsDataURL(f);
+        };
+        if ($('ins-clear-img')) {
+          $('ins-clear-img').onclick = () => {
+            state.input.imageDataUrl = '';
+            state.input.imageName = '';
+            updateNodeInputPreview();
+            renderInspector();
+          };
+        }
+        $('ins-prompt').oninput = (e) => {
+          state.input.prompt = e.target.value;
+          updateNodeInputPreview();
+        };
+        $('ins-run-from-input').onclick = runFullPipeline;
+      } else if (id === 'analyze') {
+        box.innerHTML = `
+          <div class="sec-title">
+            <span>🧠 节点 2：多模态分析</span>
+            <button class="btn btn-cyan" id="ins-run-analyze" style="padding:4px 10px;">▶ 仅运行此节点</button>
+          </div>
+          <div class="card">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+              <input type="checkbox" id="ins-an-en" ${state.analyze.enabled ? 'checked' : ''} /> 启用此节点
+            </label>
+            <label class="label">Hugging Face 多模态模型</label>
+            <select class="select" id="ins-an-model">
+              <option value="Qwen/Qwen2.5-VL-7B-Instruct" ${state.analyze.model === 'Qwen/Qwen2.5-VL-7B-Instruct' ? 'selected' : ''}>Qwen2.5-VL 7B Instruct（极速推荐）</option>
+              <option value="Qwen/Qwen2.5-VL-72B-Instruct" ${state.analyze.model === 'Qwen/Qwen2.5-VL-72B-Instruct' ? 'selected' : ''}>Qwen2.5-VL 72B Instruct（旗舰精度）</option>
+              <option value="google/gemma-3-27b-it" ${state.analyze.model === 'google/gemma-3-27b-it' ? 'selected' : ''}>Google Gemma 3 27B IT（多模态）</option>
+              <option value="meta-llama/Llama-3.2-11B-Vision-Instruct" ${state.analyze.model === 'meta-llama/Llama-3.2-11B-Vision-Instruct' ? 'selected' : ''}>Llama 3.2 11B Vision Instruct</option>
+            </select>
+            <label class="label">或填写任意自定义 HF 仓库 ID</label>
+            <input class="input" id="ins-an-custom" value="${state.analyze.customModel}" placeholder="留空则使用上方下拉选择" />
+          </div>
+          <div class="card">
+            <div style="font-size:12px;font-weight:700;margin-bottom:8px;">分析结果输出</div>
+            <div class="result-box">${state.analyze.resultText || '尚未运行。点击顶部「▶ 一键运行全流程」或「▶ 仅运行此节点」。'}</div>
+          </div>
+        `;
+        $('ins-an-en').onchange = (e) => {
+          state.analyze.enabled = e.target.checked;
+          $('node-analyze').classList.toggle('disabled', !state.analyze.enabled);
+        };
+        $('ins-an-model').onchange = (e) => {
+          state.analyze.model = e.target.value;
+          $('meta-analyze').textContent = state.analyze.customModel || state.analyze.model;
+        };
+        $('ins-an-custom').oninput = (e) => {
+          state.analyze.customModel = e.target.value.trim();
+          $('meta-analyze').textContent = state.analyze.customModel || state.analyze.model;
+        };
+        $('ins-run-analyze').onclick = runAnalyzeNode;
+      } else if (id === 'generate') {
+        box.innerHTML = `
+          <div class="sec-title">
+            <span>🎨 节点 3：图像生成</span>
+            <button class="btn btn-cyan" id="ins-run-gen" style="padding:4px 10px;">▶ 仅运行此节点</button>
+          </div>
+          <div class="card">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+              <input type="checkbox" id="ins-gen-en" ${state.generate.enabled ? 'checked' : ''} /> 启用此节点
+            </label>
+            <label class="label">Hugging Face 生图模型</label>
+            <select class="select" id="ins-gen-model">
+              <option value="black-forest-labs/FLUX.1-schnell" ${state.generate.model === 'black-forest-labs/FLUX.1-schnell' ? 'selected' : ''}>FLUX.1-schnell（4 步极速）</option>
+              <option value="black-forest-labs/FLUX.1-dev" ${state.generate.model === 'black-forest-labs/FLUX.1-dev' ? 'selected' : ''}>FLUX.1-dev（高画质）</option>
+              <option value="stabilityai/stable-diffusion-3.5-large" ${state.generate.model === 'stabilityai/stable-diffusion-3.5-large' ? 'selected' : ''}>Stable Diffusion 3.5 Large</option>
+            </select>
+            <label class="label">自定义 HF 生图模型（可选）</label>
+            <input class="input" id="ins-gen-custom" value="${state.generate.customModel}" placeholder="留空使用上方预设" />
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:10px;">
+              <input type="checkbox" id="ins-gen-use-an" ${state.generate.useAnalyzedPrompt ? 'checked' : ''} /> 自动使用节点 2 提炼的英文 Prompt
+            </label>
+            <label class="label">手动提示词（未启用节点 2 或取消勾选时生效）</label>
+            <textarea class="textarea" id="ins-gen-prompt" rows="3">${state.generate.manualPrompt}</textarea>
+            <div class="row">
+              <div style="flex:1;"><label class="label">宽</label><input class="input" id="ins-w" type="number" value="${state.generate.width}" /></div>
+              <div style="flex:1;"><label class="label">高</label><input class="input" id="ins-h" type="number" value="${state.generate.height}" /></div>
+              <div style="flex:1;"><label class="label">步数</label><input class="input" id="ins-steps" type="number" value="${state.generate.steps}" /></div>
+            </div>
+          </div>
+          <div class="card">
+            <div style="font-size:12px;font-weight:700;margin-bottom:8px;">生成预览</div>
+            ${state.generate.imageDataUrl
+              ? `<img src="${state.generate.imageDataUrl}" style="width:100%;border-radius:8px;border:1px solid var(--border);" />`
+              : '<div style="font-size:12px;color:var(--muted);">尚未生成图像。</div>'}
+          </div>
+        `;
+        $('ins-gen-en').onchange = (e) => {
+          state.generate.enabled = e.target.checked;
+          $('node-generate').classList.toggle('disabled', !state.generate.enabled);
+        };
+        $('ins-gen-model').onchange = (e) => {
+          state.generate.model = e.target.value;
+          $('meta-generate').textContent = state.generate.customModel || state.generate.model;
+        };
+        $('ins-gen-custom').oninput = (e) => {
+          state.generate.customModel = e.target.value.trim();
+          $('meta-generate').textContent = state.generate.customModel || state.generate.model;
+        };
+        $('ins-gen-use-an').onchange = (e) => { state.generate.useAnalyzedPrompt = e.target.checked; };
+        $('ins-gen-prompt').oninput = (e) => { state.generate.manualPrompt = e.target.value; };
+        $('ins-w').oninput = (e) => { state.generate.width = Number(e.target.value) || 1024; };
+        $('ins-h').oninput = (e) => { state.generate.height = Number(e.target.value) || 1024; };
+        $('ins-steps').oninput = (e) => { state.generate.steps = Number(e.target.value) || 4; };
+        $('ins-run-gen').onclick = runGenerateNode;
+      } else if (id === 'drive') {
+        box.innerHTML = `
+          <div class="sec-title">
+            <span>☁️ 节点 4：Google Drive 归档</span>
+            <button class="btn btn-cyan" id="ins-run-drive" style="padding:4px 10px;">▶ 立即归档</button>
+          </div>
+          <div class="card">
+            <div style="font-size:12px;margin-bottom:8px;">
+              云盘状态：${state.googleAccessToken ? `<b style="color:#86efac;">✅ 已授权 (${state.googleUser?.email})</b>` : '<b style="color:#fca5a5;">未登录 Google 云盘</b>'}
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:6px;">
+              <input type="checkbox" id="ins-dr-rep" ${state.drive.autoSaveReport ? 'checked' : ''} /> 自动保存分析报告 (.md) 到云盘
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:6px;">
+              <input type="checkbox" id="ins-dr-img" ${state.drive.autoSaveImage ? 'checked' : ''} /> 自动保存生成图像 (.png) 到云盘
+            </label>
+          </div>
+          <div class="card">
+            <div style="font-size:12px;font-weight:700;margin-bottom:8px;">本次已归档文件</div>
+            ${state.drive.savedFiles.length
+              ? state.drive.savedFiles.map((f) => `<div style="margin-bottom:6px;"><a href="${f.webViewLink}" target="_blank" style="color:var(--cyan);font-size:12px;">📄 ${f.name} ↗</a></div>`).join('')
+              : '<div style="font-size:12px;color:var(--muted);">暂无归档记录。</div>'}
+          </div>
+        `;
+        $('ins-dr-rep').onchange = (e) => { state.drive.autoSaveReport = e.target.checked; };
+        $('ins-dr-img').onchange = (e) => { state.drive.autoSaveImage = e.target.checked; };
+        $('ins-run-drive').onclick = runDriveArchiveNode;
+      }
+    }
+
+    function updateNodeInputPreview() {
+      const body = $('body-input');
+      body.innerHTML = `
+        <div class="node-meta">${state.input.imageName ? `🖼️ ${state.input.imageName}` : '📝 纯文字输入模式'}</div>
+        <div class="node-snippet">${state.input.prompt || '（未输入提示词）'}</div>
+        ${state.input.imageDataUrl ? `<img class="node-thumb" src="${state.input.imageDataUrl}" alt="input" />` : ''}
+      `;
+      drawWires();
+    }
+
+    // Pipeline Execution
+    async function runAnalyzeNode() {
+      if (!state.analyze.enabled) return true;
+      setBadge('analyze', 'running', '分析中...');
+      drawWires('input->analyze');
+      try {
+        const model = state.analyze.customModel || state.analyze.model;
+        const r = await fetch('/api/pipeline/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            prompt: state.input.prompt,
+            imageDataUrl: state.input.imageDataUrl,
+            temperature: state.analyze.temperature,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          setBadge('analyze', 'error', '失败');
+          showToast(`❌ ${d.error}`);
+          if (r.status === 401) $('hf-modal').style.display = 'flex';
+          return false;
+        }
+        state.analyze.resultText = d.analysis || '';
+        state.analyze.extractedPrompt = d.extractedPrompt || '';
+        setBadge('analyze', 'done', '已完成 ✓');
+        $('preview-analyze').style.display = '-webkit-box';
+        $('preview-analyze').textContent = state.analyze.resultText;
+        renderInspector();
+        drawWires();
+        return true;
+      } catch (err) {
+        setBadge('analyze', 'error', '网络错误');
+        showToast(`❌ ${err.message}`);
+        return false;
+      }
+    }
+
+    async function runGenerateNode() {
+      if (!state.generate.enabled) return true;
+      setBadge('generate', 'running', '生图中...');
+      drawWires('analyze->generate');
+      try {
+        const model = state.generate.customModel || state.generate.model;
+        const prompt =
+          state.generate.useAnalyzedPrompt && (state.analyze.extractedPrompt || state.analyze.resultText)
+            ? state.analyze.extractedPrompt || state.analyze.resultText.slice(0, 500)
+            : state.generate.manualPrompt || state.input.prompt;
+
+        const r = await fetch('/api/pipeline/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            prompt,
+            width: state.generate.width,
+            height: state.generate.height,
+            steps: state.generate.steps,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          setBadge('generate', 'error', '失败');
+          showToast(`❌ ${d.error}`);
+          if (r.status === 401) $('hf-modal').style.display = 'flex';
+          return false;
+        }
+        state.generate.imageDataUrl = d.imageDataUrl;
+        setBadge('generate', 'done', '已完成 ✓');
+        $('preview-generate-img').src = d.imageDataUrl;
+        $('preview-generate-img').style.display = 'block';
+        renderInspector();
+        drawWires();
+        return true;
+      } catch (err) {
+        setBadge('generate', 'error', '网络错误');
+        showToast(`❌ ${err.message}`);
+        return false;
+      }
+    }
+
+    async function runDriveArchiveNode() {
+      if (!state.googleAccessToken) {
+        setBadge('drive', '', '未登录云盘');
+        return true;
+      }
+      setBadge('drive', 'running', '上传中...');
+      drawWires('generate->drive');
+      try {
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        if (state.drive.autoSaveReport && state.analyze.resultText) {
+          const r = await fetch('/api/drive/save', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Google-Access-Token': state.googleAccessToken,
+            },
+            body: JSON.stringify({
+              filename: `analysis_${ts}.md`,
+              mimeType: 'text/markdown; charset=utf-8',
+              textContent: `# AI Cloud Studio 分析报告\n\n## 输入\n${state.input.prompt}\n\n## 分析结果\n${state.analyze.resultText}\n`,
+            }),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            state.drive.savedFiles.unshift(d.file);
+          }
+        }
+        if (state.drive.autoSaveImage && state.generate.imageDataUrl) {
+          const [meta, b64] = state.generate.imageDataUrl.split(',');
+          const mime = (meta.match(/data:(.*?);/) || [])[1] || 'image/png';
+          const r = await fetch('/api/drive/save', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Google-Access-Token': state.googleAccessToken,
+            },
+            body: JSON.stringify({
+              filename: `generated_${ts}.png`,
+              mimeType: mime,
+              contentBase64: b64,
+            }),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            state.drive.savedFiles.unshift(d.file);
+          }
+        }
+        setBadge('drive', 'done', `已归档 (${state.drive.savedFiles.length})`);
+        $('preview-drive').textContent = `✅ 已同步 ${state.drive.savedFiles.length} 个文件至 Google Drive / AI_Cloud_Studio`;
+        renderInspector();
+        drawWires();
+        return true;
+      } catch (err) {
+        setBadge('drive', 'error', '归档失败');
+        showToast(`❌ 云盘归档失败：${err.message}`);
+        return false;
+      }
+    }
+
+    async function runFullPipeline() {
+      const btn = $('btn-run-all');
+      btn.disabled = true;
+      btn.textContent = '⏳ 工作流运行中...';
+      try {
+        const ok1 = await runAnalyzeNode();
+        if (ok1) {
+          const ok2 = await runGenerateNode();
+          if (ok2) await runDriveArchiveNode();
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ 一键运行全流程';
+        drawWires();
+      }
+    }
+    $('btn-run-all').onclick = runFullPipeline;
+
+    // Navigation tabs
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+        btn.classList.add('active');
+        $(`view-${btn.dataset.view}`).classList.add('active');
+        if (btn.dataset.view === 'drive') loadDriveFiles();
+        else setTimeout(() => drawWires(), 30);
+      };
+    });
+
+    // HF Token Modal
+    async function checkHfToken() {
+      try {
+        const d = await (await fetch('/api/settings/hf-token')).json();
+        state.hfConfigured = Boolean(d.configured);
+        $('btn-hf-modal').textContent = state.hfConfigured ? '🟢 HF 推理已就绪' : '🔑 配置 HF Token';
+      } catch {}
+    }
+    $('btn-hf-modal').onclick = () => { $('hf-modal').style.display = 'flex'; };
+    $('btn-close-hf').onclick = () => { $('hf-modal').style.display = 'none'; };
+    $('hf-modal').onclick = (e) => { if (e.target === $('hf-modal')) $('hf-modal').style.display = 'none'; };
+    $('btn-save-hf').onclick = async () => {
+      const token = $('hf-token-input').value.trim();
+      await fetch('/api/settings/hf-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      $('hf-token-input').value = '';
+      $('hf-modal').style.display = 'none';
+      await checkHfToken();
+      showToast('✅ Hugging Face Token 已保存，现在可直接运行工作流！');
+    };
+    $('btn-clear-hf').onclick = async () => {
+      await fetch('/api/settings/hf-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: '' }),
+      });
+      $('hf-modal').style.display = 'none';
+      await checkHfToken();
+      showToast('已清除 HF Token');
+    };
+
+    // Google Sign-In + Direct Google Drive OAuth (drive.file scope)
+    let fbAuth = null, fbProvider = null, fbSignIn = null, fbCredFromRes = null;
     async function initFirebase() {
       if (fbAuth) return true;
       try {
-        const cfg = await (await fetch('/api/cloud/firebase-config')).json();
+        const { firebase } = await (await fetch('/api/config')).json();
         const [appMod, authMod] = await Promise.all([
           import('https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js'),
           import('https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js'),
         ]);
-        const app = appMod.getApps().length ? appMod.getApps()[0] : appMod.initializeApp(cfg);
+        const app = appMod.getApps().length ? appMod.getApps()[0] : appMod.initializeApp(firebase);
         fbAuth = authMod.getAuth(app);
         fbProvider = new authMod.GoogleAuthProvider();
+        fbProvider.addScope('https://www.googleapis.com/auth/drive.file');
         fbSignIn = authMod.signInWithPopup;
-        fbSignOut = authMod.signOut;
+        fbCredFromRes = authMod.GoogleAuthProvider.credentialFromResult;
         authMod.onAuthStateChanged(fbAuth, (u) => {
-          currentUser = u;
-          renderAuthUI();
-          if (u) discoverColab(true);
+          state.googleUser = u;
+          if (u && state.googleAccessToken) {
+            $('btn-google-auth').textContent = `🟢 ${u.email.split('@')[0]} · 云盘已连`;
+          } else if (u) {
+            $('btn-google-auth').textContent = `👤 ${u.email.split('@')[0]}（点此授权云盘）`;
+          }
         });
         return true;
       } catch {
@@ -434,264 +859,66 @@
       }
     }
 
-    async function handleAuthClick() {
+    $('btn-google-auth').onclick = async () => {
       const ok = await initFirebase();
-      if (!ok) return alert('Google 登录组件加载失败，请检查网络或手动填写后端地址。');
-      if (currentUser) {
-        await fbSignOut(fbAuth);
-        currentUser = null;
-        renderAuthUI();
-      } else {
-        try { await fbSignIn(fbAuth, fbProvider); } catch {}
-      }
-    }
-    $('btn-auth').onclick = () => (currentUser ? openModal() : handleAuthClick());
-    $('btn-modal-signin').onclick = handleAuthClick;
-    initFirebase();
-    setInterval(() => { if (!document.hidden && currentUser) discoverColab(true); }, 8000);
-
-    // Modal
-    async function openModal() {
-      $('backend-modal').style.display = 'flex';
-      const be = await (await fetch('/api/cloud/backend')).json().catch(() => ({ backendUrl: '' }));
-      $('modal-be-url').value = be.backendUrl || '';
-    }
-    $('btn-backend').onclick = openModal;
-    $('btn-close-modal').onclick = () => ($('backend-modal').style.display = 'none');
-    $('backend-modal').addEventListener('click', (e) => {
-      if (e.target === $('backend-modal')) $('backend-modal').style.display = 'none';
-    });
-    $('btn-save-be').onclick = async () => {
-      await fetch('/api/cloud/backend', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ backendUrl: $('modal-be-url').value.trim() }),
-      });
-      $('backend-modal').style.display = 'none';
-      refreshStatus();
-    };
-    $('btn-clear-be').onclick = async () => {
-      await fetch('/api/cloud/backend', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ backendUrl: '' }),
-      });
-      $('backend-modal').style.display = 'none';
-      refreshStatus();
-    };
-
-    // Status Polling
-    async function refreshStatus() {
+      if (!ok) return showToast('❌ Google 登录初始化失败');
       try {
-        const r = await fetch('/api/studio/status');
-        const st = await r.json();
-        const topBtn = $('btn-backend');
-        const pill = $('engine-pill');
-        if (st.connected && st.gpu?.available) {
-          topBtn.textContent = `🟢 ${st.gpu.name.replace('NVIDIA ', '')} · ${st.gpu.vramUsedGb}/${st.gpu.vramTotalGb}GB`;
-          pill.textContent = st.engine === 'llama' ? '🟢 llama.cpp 运行中' : st.engine === 'llama_starting' ? '⏳ 加载模型中...' : st.engine === 'comfyui' ? '🎨 ComfyUI 运行中' : '⚪ 就绪';
-          pill.style.color = st.engine === 'llama' ? '#4ade80' : '#38bdf8';
-          $('llama-status-msg').textContent = st.statusMessage || '';
-          $('gpu-stats-box').innerHTML = `
-            <div>GPU：<b>${st.gpu.name}</b>（${st.gpu.utilPercent}% · ${st.gpu.tempC}°C）</div>
-            <div style="margin-top:4px;">显存：${st.gpu.vramUsedGb} / ${st.gpu.vramTotalGb} GB (${st.gpu.vramPercent}%)</div>
-            <div class="bar"><div class="bar-fill" style="width:${st.gpu.vramPercent}%"></div></div>
-            <div style="margin-top:8px;">内存：${st.ram?.usedGb || 0} / ${st.ram?.totalGb || 0} GB</div>
-            <div style="margin-top:4px;">Google Drive：${st.driveDisk ? `✅ 已挂载（剩余 ${st.driveDisk.freeGb} GB）` : '未挂载'}</div>
-          `;
-        } else {
-          topBtn.textContent = '⚡ 连接算力后端';
-          pill.textContent = '未连接后端';
-          pill.style.color = '#94a3b8';
-        }
-      } catch {}
-    }
-    $('btn-refresh-status').onclick = refreshStatus;
-    refreshStatus();
-    setInterval(() => { if (!document.hidden) refreshStatus(); }, 5000);
-
-    // Llama.cpp Control
-    $('btn-start-llama').onclick = async () => {
-      const hfRepo = $('hf-custom').value.trim() || $('hf-preset').value;
-      if (!hfRepo) return alert('请选择或输入 Hugging Face GGUF 仓库名');
-      $('llama-status-msg').textContent = `⏳ 正在请求后端加载 ${hfRepo}（权重将直接缓存到 Google Drive）...`;
-      const r = await fetch('/api/studio/llama/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          hfRepo,
-          ctxSize: Number($('llama-ctx').value),
-          kvQuant: $('llama-kv').value,
-          flashAttn: $('llama-fa').checked,
-          hfToken: $('hf-token').value.trim(),
-        }),
-      });
-      const d = await r.json();
-      if (!r.ok) {
-        $('llama-status-msg').textContent = `❌ ${d.error || '启动失败，请先连接 GPU 后端'}`;
-      } else {
-        refreshStatus();
+        const result = await fbSignIn(fbAuth, fbProvider);
+        const cred = fbCredFromRes(result);
+        state.googleUser = result.user;
+        state.googleAccessToken = cred?.accessToken || '';
+        $('btn-google-auth').textContent = state.googleAccessToken
+          ? `🟢 ${result.user.email.split('@')[0]} · 云盘已连`
+          : `👤 ${result.user.email.split('@')[0]}`;
+        showToast('✅ Google 账号登录成功，Google Drive 云盘已自动挂载！');
+        renderInspector();
+      } catch (err) {
+        if (err?.code !== 'auth/popup-closed-by-user') showToast(`❌ 登录失败：${err.message}`);
       }
     };
 
-    $('btn-stop-engine').onclick = async () => {
-      await fetch('/api/studio/stop', { method: 'POST' });
-      refreshStatus();
-    };
-
-    $('btn-start-comfy').onclick = async () => {
-      const r = await fetch('/api/studio/comfy/start', { method: 'POST' });
-      const d = await r.json();
-      if (!r.ok) alert(d.error || '请先连接 GPU 后端');
-      else {
-        $('comfy-engine-hint').textContent = '⏳ 后端正在释放 llama.cpp 显存并启动 ComfyUI，约 15 秒后刷新画布即可使用...';
-        refreshStatus();
+    async function loadDriveFiles() {
+      const grid = $('drive-files-grid');
+      if (!state.googleAccessToken) {
+        grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">请先点击右上角「👤 Google 登录 & 云盘」一键授权访问你的 Google Drive。</div>';
+        return;
       }
-    };
-
-    // Multimodal Chat & Image Upload
-    let pendingImageDataUrl = '';
-    $('btn-pick-img').onclick = () => $('img-file-input').click();
-    $('img-file-input').addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        pendingImageDataUrl = reader.result;
-        $('upload-thumb').src = pendingImageDataUrl;
-        $('upload-name').textContent = file.name;
-        $('upload-preview').style.display = 'flex';
-      };
-      reader.readAsDataURL(file);
-    });
-    $('btn-remove-img').onclick = () => {
-      pendingImageDataUrl = '';
-      $('img-file-input').value = '';
-      $('upload-preview').style.display = 'none';
-    };
-    document.querySelectorAll('.chip').forEach((c) => {
-      c.onclick = () => { $('chat-input').value = c.dataset.prompt; };
-    });
-    $('btn-clear-chat').onclick = () => { $('chat-messages').innerHTML = ''; };
-
-    function appendMessage(role, text, imgUrl = '') {
-      const div = document.createElement('div');
-      div.className = `msg ${role === 'user' ? 'msg-user' : 'msg-ai'}`;
-      if (imgUrl) {
-        const im = document.createElement('img');
-        im.className = 'msg-img';
-        im.src = imgUrl;
-        div.appendChild(im);
-      }
-      const p = document.createElement('div');
-      p.textContent = text;
-      div.appendChild(p);
-      if (role === 'assistant') {
-        const actions = document.createElement('div');
-        actions.className = 'msg-actions';
-        const copyBtn = document.createElement('button');
-        copyBtn.className = 'btn';
-        copyBtn.textContent = '📋 复制文本';
-        copyBtn.onclick = () => navigator.clipboard?.writeText(text);
-        const toComfy = document.createElement('button');
-        toComfy.className = 'btn btn-cyan';
-        toComfy.textContent = '🎨 复制并切换 ComfyUI 生图/生视频';
-        toComfy.onclick = () => {
-          navigator.clipboard?.writeText(text);
-          $('tab-comfy').click();
-        };
-        actions.append(copyBtn, toComfy);
-        div.appendChild(actions);
-      }
-      $('chat-messages').appendChild(div);
-      $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
-      return div;
-    }
-
-    $('btn-send-chat').onclick = async () => {
-      const prompt = $('chat-input').value.trim();
-      if (!prompt && !pendingImageDataUrl) return;
-      const img = pendingImageDataUrl;
-      appendMessage('user', prompt || '（分析此图片）', img);
-      $('chat-input').value = '';
-      pendingImageDataUrl = '';
-      $('upload-preview').style.display = 'none';
-
-      const thinking = appendMessage('assistant', '⏳ 后端 llama.cpp 正在分析中...');
-      const content = [{ type: 'text', text: prompt || '请详细分析这张图片的内容。' }];
-      if (img) content.push({ type: 'image_url', image_url: { url: img } });
-
+      grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">⏳ 正在读取 Google Drive / AI_Cloud_Studio ...</div>';
       try {
-        const r = await fetch('/api/studio/llama/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: 'local-gguf',
-            messages: [{ role: 'user', content }],
-            temperature: 0.6,
-            max_tokens: 1024,
-          }),
+        const r = await fetch('/api/drive/files', {
+          headers: { 'X-Google-Access-Token': state.googleAccessToken },
         });
         const d = await r.json();
-        thinking.remove();
         if (!r.ok) {
-          appendMessage('assistant', `⚠️ ${d.error || '请求失败，请先连接 GPU 后端并启动 llama.cpp 模型。'}`);
-        } else {
-          const reply = d.choices?.[0]?.message?.content || JSON.stringify(d);
-          appendMessage('assistant', reply);
+          grid.innerHTML = `<div style="color:#fda4af;">❌ ${d.error}</div>`;
+          return;
         }
+        if (!d.files?.length) {
+          grid.innerHTML = '<div style="font-size:13px;color:var(--muted);">Google Drive / AI_Cloud_Studio 暂无文件，运行一次工作流后会自动保存到这里。</div>';
+          return;
+        }
+        grid.innerHTML = d.files.map((f) => `
+          <div class="drive-item">
+            ${f.thumbnailLink ? `<img src="${f.thumbnailLink}" alt="${f.name}" />` : '<div style="height:140px;display:flex;align-items:center;justify-content:center;background:#0b0e14;border-radius:8px;font-size:28px;">📄</div>'}
+            <div style="font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${f.name}</div>
+            <div class="row" style="justify-content:space-between;font-size:11px;color:var(--muted);">
+              <span>${f.size ? `${(Number(f.size)/1024).toFixed(1)} KB` : ''}</span>
+              <a href="${f.webViewLink}" target="_blank" style="color:var(--cyan);text-decoration:none;">在 Drive 打开 ↗</a>
+            </div>
+          </div>
+        `).join('');
       } catch (err) {
-        thinking.remove();
-        appendMessage('assistant', `❌ 网络或后端错误：${err.message}`);
+        grid.innerHTML = `<div style="color:#fda4af;">❌ ${err.message}</div>`;
       }
-    };
-
-    // Google Drive Tab
-    async function loadDriveInventory() {
-      try {
-        const r = await fetch('/api/studio/drive/inventory');
-        const d = await r.json();
-        $('drive-cap').textContent = d.driveMounted ? `已挂载：${d.driveRoot}` : '未连接后端';
-        $('drive-models-list').innerHTML = d.models?.length
-          ? d.models.map((m) => `
-            <div class="file-item">
-              <div><b>${m.name}</b><div style="font-size:10px;color:var(--muted);">${m.relPath}</div></div>
-              <span style="color:var(--cyan);font-weight:700;">${m.sizeMb} MB</span>
-            </div>`).join('')
-          : '<div style="font-size:12px;color:var(--muted);">暂无权重文件（可通过左侧下载器直接下载到 Google Drive）。</div>';
-        $('drive-outputs-grid').innerHTML = d.outputs?.length
-          ? d.outputs.map((o) => `
-            <div class="media-card">
-              ${o.mediaType === 'video' ? `<video src="${o.previewUrl}" controls playsinline></video>` : `<img src="${o.previewUrl}" alt="${o.name}" />`}
-              <div style="font-size:11px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${o.name}</div>
-            </div>`).join('')
-          : '<div style="font-size:12px;color:var(--muted);">Google Drive outputs 目录暂无成品。</div>';
-        if (d.downloads?.length) {
-          $('dl-tasks-box').innerHTML = d.downloads.map((t) => `<div>• ${t.filename} — <b>${t.status}</b></div>`).join('');
-        }
-      } catch {}
     }
-    $('btn-refresh-drive').onclick = loadDriveInventory;
-    $('btn-dl-drive').onclick = async () => {
-      const url = $('dl-url').value.trim();
-      if (!url) return alert('请输入模型直链');
-      const r = await fetch('/api/studio/drive/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url,
-          folder: $('dl-folder').value,
-          filename: $('dl-name').value.trim(),
-          hfToken: $('hf-token').value.trim(),
-        }),
-      });
-      const d = await r.json();
-      if (!r.ok) alert(d.error || '请先连接 GPU 后端');
-      else {
-        $('dl-url').value = '';
-        loadDriveInventory();
-      }
-    };
+    $('btn-refresh-drive').onclick = loadDriveFiles;
+
+    // Boot
+    checkHfToken();
+    initFirebase();
+    renderInspector();
+    window.addEventListener('resize', () => drawWires());
+    setTimeout(() => drawWires(), 60);
   </script>
 </body>
 </html>

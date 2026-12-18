@@ -35,9 +35,19 @@
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; letter-spacing: -0.02em; }
     .gpu-pill {
       display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600;
-      padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,0.12); color: #cbd5e1; border: 1px solid var(--border);
+      padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,0.12); color: #cbd5e1;
+      border: 1px solid var(--border); cursor: pointer; transition: all .15s;
     }
+    .gpu-pill:hover { background: rgba(56,189,248,0.18); border-color: rgba(56,189,248,0.45); color: #e0f2fe; }
     .gpu-pill.online { background: rgba(34,197,94,0.12); color: #86efac; border-color: rgba(34,197,94,0.35); }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.68); backdrop-filter: blur(5px);
+      display: none; align-items: center; justify-content: center; z-index: 120; user-select: text;
+    }
+    .modal {
+      width: 490px; max-width: 92vw; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    }
     .nav-tabs { display: flex; gap: 4px; background: rgba(255,255,255,0.04); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
     .nav-tab {
       border: none; background: transparent; color: var(--muted); padding: 6px 13px; border-radius: 7px;
@@ -332,6 +342,41 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- MODAL: COLAB L4 GPU LAUNCHER & STATUS -->
+  <div class="modal-bg" id="colab-modal">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+        <div>
+          <div style="font-size:15px;font-weight:700;">⚡ Colab L4 GPU 算力节点管理</div>
+          <div style="font-size:11px;color:var(--muted);">已预设申请 NVIDIA L4 (24GB VRAM) · 自动挂载 Google Drive 并按 Google 账号自动配对</div>
+        </div>
+        <button class="btn" id="btn-close-colab">关闭</button>
+      </div>
+
+      <div class="card" style="margin-bottom:12px;border-color:rgba(56,189,248,0.35);background:rgba(14,165,233,0.08);">
+        <div id="colab-modal-status" style="font-size:12px;color:#cbd5e1;line-height:1.6;margin-bottom:10px;">
+          当前状态：等待 Colab L4 GPU 节点上线...
+        </div>
+        <div class="row">
+          <a id="btn-launch-l4" href="https://colab.research.google.com/github/wzmzero/colab_ws/blob/main/ComfyUI_CloudDrive_Plugin.ipynb" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="flex:1;justify-content:center;">🚀 一键唤起 Colab L4 GPU 节点</a>
+          <button class="btn btn-cyan" id="btn-check-l4">🔄 检测在线</button>
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:8px;">
+          打开后点击一次运行并同意 Google Drive / Google 账号授权，本页面顶部状态灯会自动变为 🟢 绿色（无需复制任何隧道地址）。
+        </div>
+      </div>
+
+      <details style="font-size:12px;color:var(--muted);">
+        <summary style="cursor:pointer;margin-bottom:8px;">高级选项：手动填写 Colab 隧道地址（备选）</summary>
+        <div class="row">
+          <input class="input" id="manual-be-url" placeholder="https://xxxx.trycloudflare.com" style="flex:1;" />
+          <button class="btn btn-primary" id="btn-save-manual-be">保存</button>
+          <button class="btn btn-danger" id="btn-clear-manual-be">断开</button>
+        </div>
+      </details>
+    </div>
   </div>
 
   <div class="toast" id="toast"></div>
@@ -824,21 +869,60 @@
       };
     });
 
-    // Colab Status Polling
+    // Colab Status Polling & Modal Controls
     async function refreshColabStatus() {
       try {
         const st = await (await fetch('/api/v1/status')).json();
         state.colabStatus = st;
         const pill = $('gpu-pill');
+        const modalSt = $('colab-modal-status');
         if (st.connected && st.gpu?.available) {
           pill.className = 'gpu-pill online';
           pill.textContent = `🟢 Colab ${st.gpu.name.replace('NVIDIA ', '')} · ${st.gpu.vramUsedGb}/${st.gpu.vramTotalGb}GB`;
+          if (modalSt) {
+            modalSt.innerHTML = `✅ 已在线：<b>${st.gpu.name}</b>（显存 ${st.gpu.vramUsedGb}/${st.gpu.vramTotalGb} GB · 温度 ${st.gpu.tempC}°C）<br/>Google Drive：${st.driveMounted ? '已挂载' : '未挂载'} · 引擎：${st.engine}`;
+          }
         } else {
           pill.className = 'gpu-pill';
-          pill.textContent = '⚪ 等待 Colab GPU 上线';
+          pill.textContent = '⚪ 点击启动 Colab L4 GPU';
+          if (modalSt) {
+            modalSt.textContent = `当前状态：${st.statusMessage || '等待 Colab L4 GPU 节点上线...'}`;
+          }
         }
       } catch {}
     }
+    $('gpu-pill').onclick = () => {
+      $('colab-modal').style.display = 'flex';
+      refreshColabStatus();
+    };
+    $('btn-close-colab').onclick = () => { $('colab-modal').style.display = 'none'; };
+    $('colab-modal').onclick = (e) => { if (e.target === $('colab-modal')) $('colab-modal').style.display = 'none'; };
+    $('btn-check-l4').onclick = async () => {
+      if (state.googleUser) await discoverColab(state.googleUser);
+      await refreshColabStatus();
+      showToast(state.colabStatus.connected ? '🟢 Colab GPU 已连接！' : '⏳ 暂未检测到在线 Colab 节点，请先在 Colab 点击运行。');
+    };
+    $('btn-save-manual-be').onclick = async () => {
+      const url = $('manual-be-url').value.trim();
+      await fetch('/api/cloud/backend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backendUrl: url }),
+      });
+      $('colab-modal').style.display = 'none';
+      await refreshColabStatus();
+      showToast('✅ 已绑定后端地址');
+    };
+    $('btn-clear-manual-be').onclick = async () => {
+      await fetch('/api/cloud/backend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backendUrl: '' }),
+      });
+      $('colab-modal').style.display = 'none';
+      await refreshColabStatus();
+      showToast('已断开手动绑定');
+    };
     refreshColabStatus();
     setInterval(() => { if (!document.hidden) refreshColabStatus(); }, 6000);
 

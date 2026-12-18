@@ -482,9 +482,11 @@ def create_app():
 
             pipe = STATE.get("_diffusers_pipe")
             if pipe is None or STATE.get("_diffusers_model") != model_id:
+                use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+                dtype = torch.bfloat16 if (use_bf16 and "flux" in model_id.lower()) else torch.float16
                 pipe = AutoPipelineForText2Image.from_pretrained(
                     model_id,
-                    torch_dtype=torch.float16,
+                    torch_dtype=dtype,
                     variant="fp16" if "turbo" in model_id.lower() else None,
                 )
                 pipe.enable_model_cpu_offload()

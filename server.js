@@ -291,6 +291,19 @@ app.get('/api/cloud/colab/discover', async (req, res) => {
   return res.json({ ok: true, email: user.email, worker, autoConnected });
 });
 
+app.post('/api/cloud/backend', (req, res) => {
+  const raw = String(req.body?.backendUrl || '').trim().replace(/\/+$/, '');
+  if (raw && !/^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(raw)) {
+    return res.status(400).json({ error: '请输入有效的 https://... 地址' });
+  }
+  const secureFlag = process.env.K_SERVICE ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `colab_backend_url=${encodeURIComponent(raw)}; Path=/; Max-Age=604800; SameSite=Lax${secureFlag}`
+  );
+  return res.json({ ok: true, backendUrl: raw });
+});
+
 // ========================
 // Exposed Public Inference APIs (Colab GPU Powered!)
 // ========================

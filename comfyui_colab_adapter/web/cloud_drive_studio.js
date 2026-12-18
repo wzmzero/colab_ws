@@ -179,8 +179,9 @@ app.registerExtension({
       if (e.target === backdrop) closeDrawer();
     });
 
-    // Live top-bar Colab GPU/VRAM ticker (polls every 5s)
+    // Live top-bar Colab GPU/VRAM ticker (delayed 5s so first paint is never delayed; pauses when tab hidden)
     const refreshTopBarStats = async () => {
+      if (document.hidden) return;
       try {
         const res = await fetch("/cloud_studio/resources");
         const st = await res.json();
@@ -194,8 +195,10 @@ app.registerExtension({
         // ignore
       }
     };
-    refreshTopBarStats();
-    setInterval(refreshTopBarStats, 5000);
+    setTimeout(() => {
+      refreshTopBarStats();
+      setInterval(refreshTopBarStats, 15000);
+    }, 5000);
 
     // 1. Colab Resource Monitor & Runtime Control Drawer
     const renderResourcePanel = async () => {

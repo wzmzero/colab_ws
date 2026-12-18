@@ -1,21 +1,14 @@
 """
-ComfyUI Cloud — Modular ComfyUI Extension (Backend API + Custom Nodes + Web UI Mod)
+ComfyUI Cloud — High-Speed Modular ComfyUI Extension ("魔改不重构")
 
-Pure ComfyUI extension ("魔改不重构") that turns original ComfyUI into ComfyUI Cloud:
-1. Live Colab Resource Monitor & Controls:
-   - GET  /cloud_studio/resources       : GPU name, GPU util %, VRAM used/total, temp, RAM, Disk, Google Drive space
-   - POST /cloud_studio/vram/free       : Trigger ComfyUI VRAM unload + gc + torch.cuda.empty_cache()
-2. Universal Weight & Third-Party Distilled GGUF Manager (zero hardcoded lock-in):
-   - GET  /cloud_studio/models/scan     : Scan all .gguf / .safetensors / .ckpt / .pt weights in Drive & local ComfyUI
-   - POST /cloud_studio/download_weight : Download ANY Hugging Face / Civitai / direct URL (.gguf, .safetensors, etc.)
-   - GET  /cloud_studio/downloads       : Live download progress & speed
-   - POST /cloud_studio/models/delete   : Delete a downloaded weight file to reclaim Drive/SSD space
-3. Google Drive Media & Output Sync:
-   - GET  /cloud_studio/drive/files     : Browse outputs / refs / models in Google Drive
-   - GET  /cloud_studio/drive/media     : Stream video/image safely from Google Drive for inline preview
-   - POST /cloud_studio/sync_outputs    : Archive ComfyUI /output files to Google Drive
+Optimizations for fast Colab access:
+- Gzip compression + Cache-Control middleware on ComfyUI static assets & /object_info
+- Non-blocking asyncio.to_thread() + TTL-cached resource monitor (never blocks ComfyUI event loop)
+- Universal GGUF & third-party distilled weight manager (auto-searches & defaults to Google Drive)
+- Inline Google Drive video/image preview & auto-archive
 """
 
+import asyncio
 import gc
 import os
 import re
@@ -46,9 +39,12 @@ ALLOWED_MODEL_FOLDERS = {
 }
 
 WEIGHT_EXTENSIONS = {".gguf", ".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".sft"}
+STATIC_CACHE_EXTS = (".js", ".css", ".woff", ".woff2", ".ttf", ".svg", ".png", ".jpg", ".webp", ".ico")
 
 _DOWNLOAD_TASKS = {}
 _DOWNLOAD_LOCK = threading.Lock()
+_RESOURCE_CACHE = {"ts": 0.0, "data": None}
+_RESOURCE_CACHE_TTL = 8.0
 
 
 def _ensure_drive_dirs():
@@ -65,8 +61,12 @@ def _safe_resolve_under(base_dir: str, rel_path: str):
     return target
 
 
-def get_system_resources():
-    """Collect real-time GPU, VRAM, System RAM, Local Disk, and Google Drive metrics."""
+def get_system_resources(force_refresh: bool = False):
+    """Collect GPU, VRAM, RAM, Local Disk, and Google Drive metrics with TTL caching."""
+    now = time.time()
+    if not force_refresh and _RESOURCE_CACHE["data"] and (now - _RESOURCE_CACHE["ts"]) < _RESOURCE_CACHE_TTL:
+        return _RESOURCE_CACHE["data"]
+
     gpu = {
         "available": False,
         "name": "No GPU detected",
@@ -84,7 +84,7 @@ def get_system_resources():
                 "--format=csv,noheader,nounits",
             ],
             text=True,
-            timeout=3,
+            timeout=2,
         ).strip()
         if out:
             first_line = out.splitlines()[0]
@@ -142,7 +142,7 @@ def get_system_resources():
     drive_mounted = os.path.exists("/content/drive/MyDrive") or os.path.exists(DRIVE_ROOT)
     gguf_installed = os.path.isdir(os.path.join(COMFY_ROOT, "custom_nodes", "ComfyUI-GGUF"))
 
-    return {
+    result = {
         "gpu": gpu,
         "ram": ram,
         "localDisk": _disk_stats(local_root),
@@ -150,12 +150,15 @@ def get_system_resources():
         "driveDisk": _disk_stats(DRIVE_ROOT) if drive_mounted else None,
         "driveRoot": DRIVE_ROOT,
         "ggufSupport": gguf_installed,
-        "timestamp": int(time.time()),
+        "timestamp": int(now),
     }
+    _RESOURCE_CACHE["ts"] = now
+    _RESOURCE_CACHE["data"] = result
+    return result
 
 
 def scan_installed_weights():
-    """Scan all third-party .gguf / .safetensors / .ckpt weights across Drive and ComfyUI."""
+    """Scan all third-party .gguf / .safetensors / .ckpt weights across Google Drive and local ComfyUI."""
     results = []
     roots = [
         ("gdrive", os.path.join(DRIVE_ROOT, "models")),
@@ -190,6 +193,61 @@ def scan_installed_weights():
                     })
     results.sort(key=lambda x: (x["folder"], x["name"]))
     return results
+
+
+def _list_drive_files_sync(subdir: str):
+    target_dir = os.path.join(DRIVE_ROOT, subdir)
+    if not os.path.isdir(target_dir):
+        return {"files": [], "driveMounted": False}
+
+    items = []
+    for root, _dirs, files in os.walk(target_dir):
+        for fname in files:
+            if fname.startswith("."):
+                continue
+            full_path = os.path.join(root, fname)
+            rel_path = os.path.relpath(full_path, DRIVE_ROOT).replace("\\", "/")
+            ext = os.path.splitext(fname)[1].lower()
+            media_type = (
+                "video" if ext in {".mp4", ".webm", ".mov", ".mkv"}
+                else "image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+                else "model" if ext in WEIGHT_EXTENSIONS
+                else "other"
+            )
+            try:
+                st = os.stat(full_path)
+                items.append({
+                    "name": fname,
+                    "relPath": rel_path,
+                    "fullPath": full_path,
+                    "sizeMb": round(st.st_size / (1024 * 1024), 2),
+                    "mtime": int(st.st_mtime),
+                    "mediaType": media_type,
+                    "previewUrl": f"/cloud_studio/drive/media?path={rel_path}" if media_type in {"video", "image"} else "",
+                })
+            except OSError:
+                continue
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return {"files": items[:100], "driveMounted": True}
+
+
+def _sync_outputs_sync():
+    src_dir = os.path.join(COMFY_ROOT, "output")
+    dst_dir = os.path.join(DRIVE_ROOT, "outputs")
+    if not os.path.isdir(src_dir):
+        return {"copied": 0, "message": "ComfyUI output 目录为空"}
+    os.makedirs(dst_dir, exist_ok=True)
+    copied = 0
+    for root, _dirs, files in os.walk(src_dir):
+        for fname in files:
+            if fname.startswith("."):
+                continue
+            src = os.path.join(root, fname)
+            dst = os.path.join(dst_dir, fname)
+            if not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst):
+                shutil.copy2(src, dst)
+                copied += 1
+    return {"copied": copied, "driveOutputDir": dst_dir}
 
 
 def _run_download_job(task_id: str, url: str, target_dir: str, filename: str, hf_token: str = ""):
@@ -360,7 +418,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 
 
 # ---------------------------------------------------------------------------
-# ComfyUI PromptServer Routes
+# ComfyUI PromptServer Routes + Fast-Access Gzip & Cache Middleware
 # ---------------------------------------------------------------------------
 
 def _register_comfy_routes():
@@ -370,33 +428,77 @@ def _register_comfy_routes():
     except ImportError:
         return
 
+    # Initialize Drive folders once at startup (never on hot request paths)
+    threading.Thread(target=_ensure_drive_dirs, daemon=True).start()
+
+    # Attach lightweight Gzip + static browser caching middleware for fast remote access
+    @web.middleware
+    async def fast_access_middleware(request, handler):
+        resp = await handler(request)
+        try:
+            path_lower = request.path.lower()
+            if (
+                request.method == "GET"
+                and isinstance(resp, web.StreamResponse)
+                and not resp.prepared
+            ):
+                if path_lower.endswith(STATIC_CACHE_EXTS) and "Cache-Control" not in resp.headers:
+                    resp.headers["Cache-Control"] = "public, max-age=86400"
+                accept_enc = request.headers.get("Accept-Encoding", "")
+                ct = (resp.content_type or "").lower()
+                if (
+                    "gzip" in accept_enc
+                    and not resp.headers.get("Content-Encoding")
+                    and (
+                        path_lower.startswith("/object_info")
+                        or path_lower.startswith("/cloud_studio/")
+                        or "javascript" in ct
+                        or "json" in ct
+                        or "css" in ct
+                    )
+                ):
+                    resp.enable_compression(force=web.ContentCoding.gzip)
+        except Exception:
+            pass
+        return resp
+
+    try:
+        PromptServer.instance.app.middlewares.append(fast_access_middleware)
+    except Exception:
+        pass
+
     routes = PromptServer.instance.routes
 
     @routes.get("/cloud_studio/resources")
     async def cloud_studio_resources(_request):
-        _ensure_drive_dirs()
-        return web.json_response(get_system_resources())
+        data = await asyncio.to_thread(get_system_resources, False)
+        return web.json_response(data)
 
     @routes.post("/cloud_studio/vram/free")
     async def cloud_studio_free_vram(_request):
-        gc.collect()
-        try:
-            import comfy.model_management as mm
-            mm.unload_all_models()
-            mm.soft_empty_cache()
-        except Exception:
-            pass
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:
-            pass
-        return web.json_response({"ok": True, "resources": get_system_resources()})
+        def _free():
+            gc.collect()
+            try:
+                import comfy.model_management as mm
+                mm.unload_all_models()
+                mm.soft_empty_cache()
+            except Exception:
+                pass
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+            return get_system_resources(force_refresh=True)
+
+        data = await asyncio.to_thread(_free)
+        return web.json_response({"ok": True, "resources": data})
 
     @routes.get("/cloud_studio/models/scan")
     async def cloud_studio_models_scan(_request):
-        return web.json_response({"models": scan_installed_weights()})
+        models = await asyncio.to_thread(scan_installed_weights)
+        return web.json_response({"models": models})
 
     @routes.post("/cloud_studio/models/delete")
     async def cloud_studio_models_delete(request):
@@ -415,7 +517,7 @@ def _register_comfy_routes():
         resolved = _safe_resolve_under(base, rel_path)
         if not resolved or not resolved.is_file() or resolved.suffix.lower() not in WEIGHT_EXTENSIONS:
             return web.json_response({"error": "Weight file not found"}, status=404)
-        resolved.unlink()
+        await asyncio.to_thread(resolved.unlink)
         return web.json_response({"ok": True, "deleted": rel_path})
 
     @routes.get("/cloud_studio/drive/files")
@@ -423,39 +525,8 @@ def _register_comfy_routes():
         subdir = request.rel_url.query.get("subdir", "outputs")
         if subdir not in {"outputs", "refs", "models"}:
             return web.json_response({"error": "Invalid subdir"}, status=400)
-        target_dir = os.path.join(DRIVE_ROOT, subdir)
-        if not os.path.isdir(target_dir):
-            return web.json_response({"files": [], "driveMounted": False})
-
-        items = []
-        for root, _dirs, files in os.walk(target_dir):
-            for fname in files:
-                if fname.startswith("."):
-                    continue
-                full_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(full_path, DRIVE_ROOT).replace("\\", "/")
-                ext = os.path.splitext(fname)[1].lower()
-                media_type = (
-                    "video" if ext in {".mp4", ".webm", ".mov", ".mkv"}
-                    else "image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-                    else "model" if ext in WEIGHT_EXTENSIONS
-                    else "other"
-                )
-                try:
-                    st = os.stat(full_path)
-                    items.append({
-                        "name": fname,
-                        "relPath": rel_path,
-                        "fullPath": full_path,
-                        "sizeMb": round(st.st_size / (1024 * 1024), 2),
-                        "mtime": int(st.st_mtime),
-                        "mediaType": media_type,
-                        "previewUrl": f"/cloud_studio/drive/media?path={rel_path}" if media_type in {"video", "image"} else "",
-                    })
-                except OSError:
-                    continue
-        items.sort(key=lambda x: x["mtime"], reverse=True)
-        return web.json_response({"files": items[:100], "driveMounted": True})
+        result = await asyncio.to_thread(_list_drive_files_sync, subdir)
+        return web.json_response(result)
 
     @routes.get("/cloud_studio/drive/media")
     async def cloud_studio_drive_media(request):
@@ -515,22 +586,8 @@ def _register_comfy_routes():
 
     @routes.post("/cloud_studio/sync_outputs")
     async def cloud_studio_sync_outputs(_request):
-        src_dir = os.path.join(COMFY_ROOT, "output")
-        dst_dir = os.path.join(DRIVE_ROOT, "outputs")
-        if not os.path.isdir(src_dir):
-            return web.json_response({"copied": 0, "message": "ComfyUI output 目录为空"})
-        os.makedirs(dst_dir, exist_ok=True)
-        copied = 0
-        for root, _dirs, files in os.walk(src_dir):
-            for fname in files:
-                if fname.startswith("."):
-                    continue
-                src = os.path.join(root, fname)
-                dst = os.path.join(dst_dir, fname)
-                if not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst):
-                    shutil.copy2(src, dst)
-                    copied += 1
-        return web.json_response({"copied": copied, "driveOutputDir": dst_dir})
+        res = await asyncio.to_thread(_sync_outputs_sync)
+        return web.json_response(res)
 
 
 _register_comfy_routes()

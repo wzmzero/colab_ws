@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """
-ComfyUI Cloud Edition — Flexible Python Launcher for Google Colab.
+ComfyUI Cloud — Pure Python Launcher for Google Colab + Google Drive.
 
-Instead of hardcoding setup logic inside inflexible .ipynb cells, run this script
-directly from any Colab cell (after drive.mount('/content/drive')):
+Run directly in any Colab cell (no inflexible .ipynb required):
 
+    from google.colab import drive
+    drive.mount('/content/drive')
     !git clone --depth 1 https://github.com/wzmzero/colab_ws.git /content/colab_ws || git -C /content/colab_ws pull
     !python3 /content/colab_ws/colab_launcher.py
 
-Features:
-- Detects GPU & VRAM automatically
-- Initializes Google Drive persistent dirs (/content/drive/MyDrive/H3_Studio/{models/*,outputs,refs})
-- Clones/updates original ComfyUI and writes extra_model_paths.yaml -> Google Drive
-- Installs the comfyui_colab_adapter plugin (custom nodes + PromptServer API + Web UI extension)
-- Launches original ComfyUI (127.0.0.1:8188) and exposes a Cloudflare Quick Tunnel URL
-- Supports optional bridge sync with the Cloud Run H3 Cloud Studio portal
+What it sets up automatically:
+- Original ComfyUI + ComfyUI-GGUF (for third-party distilled .gguf weights) + ComfyUI-Manager
+- Google Drive extra_model_paths.yaml mapping all model dirs (unet, diffusion_models, checkpoints, text_encoders, vae, loras, controlnet, upscale_models)
+- ComfyUI Cloud Extension (comfyui_colab_adapter): Live Colab GPU/VRAM/RAM/Drive resource console, universal weight/GGUF downloader, Drive video preview
+- Cloudflare Quick Tunnel URL for direct browser access
 """
 
 import argparse
@@ -30,18 +29,21 @@ import urllib.request
 DEFAULT_DRIVE_ROOT = "/content/drive/MyDrive/H3_Studio"
 DEFAULT_COMFY_DIR = "/content/ComfyUI"
 MODEL_SUBDIRS = [
+    "unet",
     "diffusion_models",
     "checkpoints",
     "text_encoders",
+    "clip",
     "vae",
     "loras",
     "controlnet",
     "clip_vision",
+    "upscale_models",
 ]
 
 
 def run(cmd, cwd=None, check=True):
-    print(f"[launcher] $ {' '.join(cmd)}", flush=True)
+    print(f"[comfyui-cloud] $ {' '.join(cmd)}", flush=True)
     return subprocess.run(cmd, cwd=cwd, check=check)
 
 
@@ -60,42 +62,56 @@ def detect_gpu():
 def setup_drive_dirs(drive_root: str):
     if not os.path.exists("/content/drive/MyDrive"):
         print(
-            "[launcher] WARNING: /content/drive/MyDrive not found. "
+            "[comfyui-cloud] WARNING: /content/drive/MyDrive not mounted yet. "
             "Run `from google.colab import drive; drive.mount('/content/drive')` in Colab first.",
             flush=True,
         )
     for sub in ["outputs", "refs"] + [f"models/{m}" for m in MODEL_SUBDIRS]:
         os.makedirs(os.path.join(drive_root, sub), exist_ok=True)
-    print(f"[launcher] Drive directories ready: {drive_root}", flush=True)
+    print(f"[comfyui-cloud] Drive directories ready: {drive_root}", flush=True)
 
 
-def install_comfyui_and_plugin(comfy_dir: str, drive_root: str, repo_dir: str, skip_deps: bool):
+def install_comfyui_stack(comfy_dir: str, drive_root: str, repo_dir: str, skip_deps: bool):
     if not skip_deps:
         if shutil.which("apt-get") and not shutil.which("aria2c"):
             run(["apt-get", "-qq", "update"], check=False)
             run(["apt-get", "-qq", "install", "-y", "aria2"], check=False)
-        run([sys.executable, "-m", "pip", "install", "-q", "huggingface_hub", "hf_transfer", "requests"])
+        run([sys.executable, "-m", "pip", "install", "-q", "huggingface_hub", "hf_transfer", "requests", "gguf"])
 
     if not os.path.isdir(comfy_dir):
         run(["git", "clone", "--depth", "1", "https://github.com/Comfy-Org/ComfyUI.git", comfy_dir])
     else:
-        print(f"[launcher] Reusing existing ComfyUI at {comfy_dir}", flush=True)
+        print(f"[comfyui-cloud] Reusing existing ComfyUI at {comfy_dir}", flush=True)
 
     if not skip_deps:
         run([sys.executable, "-m", "pip", "install", "-q", "-r", os.path.join(comfy_dir, "requirements.txt")])
 
-    # Install comfyui_colab_adapter plugin from this repo
+    custom_nodes_dir = os.path.join(comfy_dir, "custom_nodes")
+    os.makedirs(custom_nodes_dir, exist_ok=True)
+
+    # 1. Install ComfyUI-GGUF so ANY third-party distilled .gguf weights work natively
+    gguf_dir = os.path.join(custom_nodes_dir, "ComfyUI-GGUF")
+    if not os.path.isdir(gguf_dir):
+        run(["git", "clone", "--depth", "1", "https://github.com/city96/ComfyUI-GGUF.git", gguf_dir], check=False)
+        req = os.path.join(gguf_dir, "requirements.txt")
+        if os.path.isfile(req) and not skip_deps:
+            run([sys.executable, "-m", "pip", "install", "-q", "-r", req], check=False)
+
+    # 2. Install ComfyUI-Manager for arbitrary community nodes
+    mgr_dir = os.path.join(custom_nodes_dir, "ComfyUI-Manager")
+    if not os.path.isdir(mgr_dir):
+        run(["git", "clone", "--depth", "1", "https://github.com/ltdrdata/ComfyUI-Manager.git", mgr_dir], check=False)
+
+    # 3. Install our ComfyUI Cloud Extension (Resource monitor + GGUF/Weight downloader + Drive Gallery)
     src_plugin = os.path.join(repo_dir, "comfyui_colab_adapter")
-    dst_plugin = os.path.join(comfy_dir, "custom_nodes", "comfyui_colab_adapter")
+    dst_plugin = os.path.join(custom_nodes_dir, "comfyui_colab_adapter")
     if os.path.isdir(src_plugin):
         if os.path.exists(dst_plugin):
             shutil.rmtree(dst_plugin)
         shutil.copytree(src_plugin, dst_plugin)
-        print(f"[launcher] Installed ComfyUI plugin -> {dst_plugin}", flush=True)
-    else:
-        print(f"[launcher] WARNING: Plugin folder not found at {src_plugin}", flush=True)
+        print(f"[comfyui-cloud] Installed ComfyUI Cloud plugin -> {dst_plugin}", flush=True)
 
-    # Generate extra_model_paths.yaml so ComfyUI reads Google Drive weights natively
+    # 4. Write extra_model_paths.yaml mapping all Google Drive model dirs (including GGUF unet)
     yaml_lines = [
         "google_drive:",
         f"    base_path: {drive_root}/models/",
@@ -103,7 +119,7 @@ def install_comfyui_and_plugin(comfy_dir: str, drive_root: str, repo_dir: str, s
     yaml_path = os.path.join(comfy_dir, "extra_model_paths.yaml")
     with open(yaml_path, "w", encoding="utf-8") as f:
         f.write("\n".join(yaml_lines) + "\n")
-    print(f"[launcher] Wrote {yaml_path}", flush=True)
+    print(f"[comfyui-cloud] Wrote {yaml_path}", flush=True)
 
 
 def wait_for_comfy(port: int, timeout_sec: int = 120):
@@ -122,16 +138,11 @@ def wait_for_comfy(port: int, timeout_sec: int = 120):
 def start_cloudflare_tunnel(port: int):
     cf_bin = shutil.which("cloudflared") or "/usr/local/bin/cloudflared"
     if not os.path.exists(cf_bin):
-        print("[launcher] Installing cloudflared...", flush=True)
-        run(
-            [
-                "curl",
-                "-sL",
-                "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
-                "-o",
-                cf_bin,
-            ]
-        )
+        run([
+            "curl", "-sL",
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+            "-o", cf_bin,
+        ])
         os.chmod(cf_bin, 0o755)
 
     log_path = "/tmp/cloudflared_comfy.log"
@@ -154,24 +165,24 @@ def start_cloudflare_tunnel(port: int):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Launch ComfyUI Cloud Edition on Colab with Google Drive")
+    parser = argparse.ArgumentParser(description="ComfyUI Cloud Launcher for Google Colab + Google Drive")
     parser.add_argument("--drive-root", default=DEFAULT_DRIVE_ROOT, help="Google Drive workspace directory")
     parser.add_argument("--comfy-dir", default=DEFAULT_COMFY_DIR, help="Local ComfyUI install directory")
     parser.add_argument("--port", type=int, default=8188, help="ComfyUI port")
     parser.add_argument("--no-tunnel", action="store_true", help="Skip Cloudflare public tunnel")
     parser.add_argument("--skip-deps", action="store_true", help="Skip pip/apt install on reruns")
-    parser.add_argument("--install-only", action="store_true", help="Install ComfyUI + plugin and exit")
+    parser.add_argument("--install-only", action="store_true", help="Install ComfyUI stack and exit")
     args = parser.parse_args()
 
     repo_dir = os.path.dirname(os.path.abspath(__file__))
     gpu_name, vram_gb = detect_gpu()
-    print(f"[launcher] GPU detected: {gpu_name} ({vram_gb} GB VRAM)", flush=True)
+    print(f"[comfyui-cloud] GPU detected: {gpu_name} ({vram_gb} GB VRAM)", flush=True)
 
     setup_drive_dirs(args.drive_root)
-    install_comfyui_and_plugin(args.comfy_dir, args.drive_root, repo_dir, args.skip_deps)
+    install_comfyui_stack(args.comfy_dir, args.drive_root, repo_dir, args.skip_deps)
 
     if args.install_only:
-        print("[launcher] Install complete (--install-only).", flush=True)
+        print("[comfyui-cloud] Install complete (--install-only).", flush=True)
         return
 
     env = os.environ.copy()
@@ -180,16 +191,7 @@ def main():
 
     comfy_log = "/tmp/comfyui_server.log"
     comfy_proc = subprocess.Popen(
-        [
-            sys.executable,
-            "main.py",
-            "--listen",
-            "127.0.0.1",
-            "--port",
-            str(args.port),
-            "--enable-cors-header",
-            "*",
-        ],
+        [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", str(args.port), "--enable-cors-header", "*"],
         cwd=args.comfy_dir,
         env=env,
         stdout=open(comfy_log, "w", encoding="utf-8"),
@@ -199,7 +201,7 @@ def main():
     cf_proc = None
 
     def _shutdown(_sig, _frame):
-        print("\n[launcher] Shutting down ComfyUI and tunnel...", flush=True)
+        print("\n[comfyui-cloud] Shutting down ComfyUI and tunnel...", flush=True)
         for p in (cf_proc, comfy_proc):
             if p and p.poll() is None:
                 p.terminate()
@@ -208,23 +210,19 @@ def main():
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
 
-    print(f"[launcher] Waiting for ComfyUI on port {args.port}...", flush=True)
     if wait_for_comfy(args.port):
-        print(f"[launcher] ComfyUI is LIVE at http://127.0.0.1:{args.port}", flush=True)
+        print(f"[comfyui-cloud] ComfyUI Cloud LIVE at http://127.0.0.1:{args.port}", flush=True)
     else:
-        print(f"[launcher] ComfyUI startup timed out. Inspect {comfy_log}", flush=True)
+        print(f"[comfyui-cloud] Startup timed out; inspect {comfy_log}", flush=True)
 
     if not args.no_tunnel:
         cf_proc, public_url = start_cloudflare_tunnel(args.port)
         if public_url:
-            print("=" * 68, flush=True)
-            print(f"ComfyUI Cloud Edition 公网访问地址: {public_url}", flush=True)
-            print("右上角自带: ✨海螺极简模式 | ⬇️权重下载器 | 📁Google Drive 视频预览", flush=True)
-            print("=" * 68, flush=True)
-        else:
-            print("[launcher] Cloudflare tunnel URL not detected; check /tmp/cloudflared_comfy.log", flush=True)
+            print("=" * 72, flush=True)
+            print(f"ComfyUI Cloud 访问地址: {public_url}", flush=True)
+            print("内置能力: GPU/VRAM/RAM/Drive 实时监控 | 任意 GGUF/权重下载 | Drive 视频预览", flush=True)
+            print("=" * 72, flush=True)
 
-    # Keep foreground alive so Colab cell stays running until user stops it
     comfy_proc.wait()
 
 

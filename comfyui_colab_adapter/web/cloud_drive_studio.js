@@ -1,187 +1,43 @@
 /**
- * ComfyUI-CloudDrive-Studio — Native ComfyUI Frontend Mod ("魔改不重构")
+ * ComfyUI Cloud — Native ComfyUI Frontend Mod ("魔改不重构")
  * Loaded natively by ComfyUI via WEB_DIRECTORY = "./web".
  *
- * Keeps 100% of original ComfyUI's LiteGraph / Vue canvas intact and extends it with:
- * 1. Dynamic Quick Drawer: auto-discovers editable widgets (Prompts, Checkpoints/UNETs,
- *    KSampler steps/seed, Drive media paths) from WHATEVER graph is currently on canvas,
- *    and triggers native app.queuePrompt(0, 1).
- * 2. 1-Click Starter Templates: loads real ComfyUI node graphs (MiniMax H3, Wan 2.2,
- *    Image-to-Image I2I) directly onto the native ComfyUI canvas via app.loadGraphData().
- * 3. Weight Downloader: aria2c background download from HF/URL to Google Drive or local
- *    ComfyUI models/, plus native app.refreshComboInNodes().
- * 4. Google Drive Gallery & Inline Video/Image Preview + Auto-Sync on ComfyUI execution.
+ * Turns original ComfyUI into ComfyUI Cloud without replacing ComfyUI's flexible canvas:
+ * 1. Live Colab Resource Bar & Control Drawer:
+ *    - Real-time GPU util %, VRAM used/total, GPU temp, System RAM, Colab SSD & Google Drive space
+ *    - 1-click Free VRAM / Unload Models, Interrupt execution, Clear Queue
+ * 2. Universal Weight & GGUF Module (NO hardcoded lock-in):
+ *    - Download ANY third-party distilled .gguf / .safetensors / .ckpt / LoRA from HF / Civitai / URL
+ *    - Auto-detects .gguf format and suggests unet / diffusion_models / text_encoders
+ *    - Scan & delete weights across Google Drive & Colab SSD + 1-click refresh ComfyUI node dropdowns
+ * 3. Dynamic Quick Control & Optional Starter Templates (GGUF / MiniMax H3 / I2I)
+ * 4. Google Drive Gallery with inline HTML5 <video controls> & <img> preview + auto-sync
  */
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
-const WEIGHT_PRESETS = [
+// Purely optional starter shortcuts — user can paste ANY HF/Civitai/GGUF URL freely
+const OPTIONAL_EXAMPLES = [
   {
-    name: "MiniMax-H3 DiT (INT8-ConvRot 推荐)",
+    label: "MiniMax-H3 (INT8-ConvRot)",
     folder: "diffusion_models",
     filename: "minimax_h3_int8_convrot.safetensors",
-    size: "20.9 GB",
     url: "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/split_files/diffusion_models/minimax_h3_int8_convrot.safetensors",
   },
   {
-    name: "MiniMax-H3 Text Encoder (Qwen3-VL NVFP4)",
-    folder: "text_encoders",
-    filename: "qwen3_vl_nvfp4.safetensors",
-    size: "15.7 GB",
-    url: "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/split_files/text_encoders/qwen3_vl_nvfp4.safetensors",
+    label: "MiniMax-H3 (GGUF Q4 示例)",
+    folder: "unet",
+    filename: "minimax_h3_q4_k_m.gguf",
+    url: "https://huggingface.co/Abiray/Minimax-H3-nvfp4-INT4-INT8-Convrot/resolve/main/minimax_h3_q4_k_m.gguf",
   },
   {
-    name: "Wan 2.2 14B Video (FP8)",
+    label: "Wan 2.2 14B (FP8)",
     folder: "diffusion_models",
     filename: "wan2.2_t2v_14B_fp8.safetensors",
-    size: "14.3 GB",
     url: "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_14B_fp8.safetensors",
   },
-  {
-    name: "LTX-2.5 Fast AV (FP8)",
-    folder: "checkpoints",
-    filename: "ltx-2.5-fp8.safetensors",
-    size: "9.6 GB",
-    url: "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/ltx-2.5-fp8.safetensors",
-  },
-  {
-    name: "MiniMax-H3-Turbo 加速 LoRA",
-    folder: "loras",
-    filename: "h3_turbo_lora.safetensors",
-    size: "1.2 GB",
-    url: "https://huggingface.co/ModelTC/Minimax-H3-Turbo/resolve/main/h3_turbo_lora.safetensors",
-  },
 ];
-
-// Native ComfyUI LiteGraph templates loaded directly onto ComfyUI's real canvas
-const NATIVE_TEMPLATES = {
-  minimax_h3: {
-    label: "MiniMax H3 音视频模板 (默认)",
-    desc: "UNETLoader + Qwen3-VL + KSampler + Google Drive 归档",
-    graph: {
-      last_node_id: 6,
-      last_link_id: 4,
-      nodes: [
-        {
-          id: 1,
-          type: "UNETLoader",
-          pos: [80, 120],
-          size: [300, 82],
-          widgets_values: ["minimax_h3_int8_convrot.safetensors", "default"],
-        },
-        {
-          id: 2,
-          type: "CLIPLoader",
-          pos: [80, 260],
-          size: [300, 82],
-          widgets_values: ["qwen3_vl_nvfp4.safetensors", "minimax_h3"],
-        },
-        {
-          id: 3,
-          type: "CLIPTextEncode",
-          pos: [430, 220],
-          size: [340, 140],
-          widgets_values: [
-            "霓虹雨夜的东京街头，电影级慢推镜头，穿透明雨衣的女孩回头微笑，伴随清晰雨滴落伞声与远处电车环境音。",
-          ],
-        },
-        {
-          id: 4,
-          type: "KSampler",
-          pos: [820, 120],
-          size: [300, 262],
-          widgets_values: [428819, "randomize", 20, 1.0, "euler", "simple", 1.0],
-        },
-        {
-          id: 5,
-          type: "GoogleDriveImageSaver",
-          pos: [1170, 140],
-          size: [280, 106],
-          widgets_values: ["minimax_h3", "/content/drive/MyDrive/H3_Studio/outputs"],
-        },
-      ],
-      links: [
-        [1, 2, 0, 3, 0, "CLIP"],
-        [2, 1, 0, 4, 0, "MODEL"],
-        [3, 3, 0, 4, 1, "CONDITIONING"],
-      ],
-      groups: [],
-      config: {},
-      extra: {},
-      version: 0.4,
-    },
-  },
-  i2i_drive: {
-    label: "图生图 I2I + Drive 归档模板",
-    desc: "LoadImage + Checkpoint + KSampler (denoise 0.65) + GoogleDriveImageSaver",
-    graph: {
-      last_node_id: 7,
-      last_link_id: 6,
-      nodes: [
-        {
-          id: 1,
-          type: "CheckpointLoaderSimple",
-          pos: [60, 100],
-          size: [315, 98],
-          widgets_values: ["ltx-2.5-fp8.safetensors"],
-        },
-        {
-          id: 2,
-          type: "LoadImage",
-          pos: [60, 250],
-          size: [315, 220],
-          widgets_values: ["example.png", "image"],
-        },
-        {
-          id: 3,
-          type: "VAEEncode",
-          pos: [420, 310],
-          size: [210, 46],
-        },
-        {
-          id: 4,
-          type: "CLIPTextEncode",
-          pos: [420, 100],
-          size: [320, 140],
-          widgets_values: ["赛博朋克电影质感，高细节光影重绘，保留主体构图"],
-        },
-        {
-          id: 5,
-          type: "KSampler",
-          pos: [790, 100],
-          size: [300, 262],
-          widgets_values: [102400, "randomize", 20, 7.0, "euler", "normal", 0.65],
-        },
-        {
-          id: 6,
-          type: "VAEDecode",
-          pos: [1130, 140],
-          size: [200, 46],
-        },
-        {
-          id: 7,
-          type: "GoogleDriveImageSaver",
-          pos: [1370, 120],
-          size: [280, 106],
-          widgets_values: ["i2i_out", "/content/drive/MyDrive/H3_Studio/outputs"],
-        },
-      ],
-      links: [
-        [1, 1, 0, 5, 0, "MODEL"],
-        [2, 1, 1, 4, 0, "CLIP"],
-        [3, 1, 2, 3, 1, "VAE"],
-        [4, 2, 0, 3, 0, "IMAGE"],
-        [5, 4, 0, 5, 1, "CONDITIONING"],
-        [6, 3, 0, 5, 3, "LATENT"],
-      ],
-      groups: [],
-      config: {},
-      extra: {},
-      version: 0.4,
-    },
-  },
-};
 
 function injectStyles() {
   if (document.getElementById("cd-studio-style")) return;
@@ -191,11 +47,17 @@ function injectStyles() {
     #cd-studio-bar {
       position: fixed; top: 10px; right: 16px; z-index: 9990;
       display: flex; align-items: center; gap: 6px;
-      background: rgba(11, 14, 22, 0.92); backdrop-filter: blur(12px);
+      background: rgba(11, 14, 22, 0.94); backdrop-filter: blur(12px);
       border: 1px solid rgba(255,255,255,0.14); border-radius: 999px;
-      padding: 6px 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+      padding: 6px 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
       font-family: Inter, system-ui, sans-serif; color: #f1f5f9;
     }
+    .cd-pill-stat {
+      font-size: 11px; font-family: monospace; color: #94a3b8;
+      background: rgba(255,255,255,0.05); padding: 4px 10px; border-radius: 999px;
+      cursor: pointer; border: 1px solid rgba(255,255,255,0.08);
+    }
+    .cd-pill-stat:hover { border-color: rgba(34,211,238,0.5); color: #e2e8f0; }
     .cd-btn {
       border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05);
       color: #e2e8f0; border-radius: 999px; padding: 5px 11px; font-size: 12px;
@@ -205,14 +67,16 @@ function injectStyles() {
     .cd-btn-primary {
       background: linear-gradient(90deg, #22d3ee, #6366f1); color: #090b10; border: none;
     }
-    .cd-btn-primary:hover { filter: brightness(1.1); color: #090b10; }
+    .cd-btn-danger {
+      background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(244, 63, 94, 0.35);
+    }
     #cd-drawer-backdrop {
-      position: fixed; inset: 0; z-index: 9995; background: rgba(0,0,0,0.55);
+      position: fixed; inset: 0; z-index: 9995; background: rgba(0,0,0,0.58);
       backdrop-filter: blur(4px); display: none; justify-content: flex-end;
       font-family: Inter, system-ui, sans-serif; color: #f1f5f9;
     }
     #cd-drawer {
-      width: 520px; max-width: 95vw; height: 100%; background: #0d111b;
+      width: 540px; max-width: 96vw; height: 100%; background: #0d111b;
       border-left: 1px solid rgba(255,255,255,0.1); padding: 20px;
       overflow-y: auto; box-sizing: border-box;
     }
@@ -231,17 +95,18 @@ function injectStyles() {
       font-size: 10px; padding: 2px 8px; border-radius: 999px;
       background: rgba(34,211,238,0.15); color: #67e8f9; font-family: monospace;
     }
+    .cd-bar-track {
+      width: 100%; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08);
+      overflow: hidden; margin-top: 6px;
+    }
+    .cd-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #22d3ee, #818cf8); transition: width .3s; }
     .cd-video { width: 100%; border-radius: 10px; background: #000; margin-top: 8px; max-height: 260px; }
   `;
   document.head.appendChild(style);
 }
 
-function getCanvasNodes() {
-  return app?.graph?._nodes || [];
-}
-
 function findEditableControls() {
-  const nodes = getCanvasNodes();
+  const nodes = app?.graph?._nodes || [];
   const prompts = [];
   const models = [];
   let sampler = null;
@@ -253,8 +118,11 @@ function findEditableControls() {
       const w = widgets.find((x) => typeof x.value === "string");
       if (w) prompts.push({ node, widget: w });
     }
-    if (t.includes("UNETLoader") || t.includes("CheckpointLoader")) {
-      const w = widgets.find((x) => x.name === "unet_name" || x.name === "ckpt_name");
+    // Supports standard UNETLoader, CheckpointLoaderSimple, AND ComfyUI-GGUF (UnetLoaderGGUF / CLIPLoaderGGUF)
+    if (t.includes("Loader") || t.includes("GGUF")) {
+      const w = widgets.find((x) =>
+        ["unet_name", "ckpt_name", "clip_name", "model_name"].includes(x.name)
+      );
       if (w) models.push({ node, widget: w });
     }
     if (!sampler && t.toLowerCase().includes("sampler")) {
@@ -265,19 +133,18 @@ function findEditableControls() {
 }
 
 app.registerExtension({
-  name: "CloudDrive.Studio",
+  name: "ComfyUI.Cloud.Console",
   async setup() {
     injectStyles();
 
     let autoSyncDrive = true;
 
-    // Automatically archive outputs to Google Drive whenever ComfyUI finishes a node execution
     api.addEventListener("executed", async () => {
       if (!autoSyncDrive) return;
       try {
         await fetch("/cloud_studio/sync_outputs", { method: "POST" });
       } catch {
-        // non-blocking background sync
+        // non-blocking
       }
     });
 
@@ -285,9 +152,9 @@ app.registerExtension({
     bar.id = "cd-studio-bar";
     bar.innerHTML = `
       <span style="font-size:12px;font-weight:700;padding:0 6px;color:#67e8f9;">☁️ ComfyUI Cloud</span>
+      <span class="cd-pill-stat" id="cd-live-stat" title="点击打开 Colab 资源监控与分配控制">GPU 读取中...</span>
       <button class="cd-btn cd-btn-primary" id="cd-open-quick">✨ 极简控制</button>
-      <button class="cd-btn" id="cd-open-templates">⚡ 模板</button>
-      <button class="cd-btn" id="cd-open-weights">⬇️ 权重</button>
+      <button class="cd-btn" id="cd-open-weights">⬇️ 权重 / GGUF</button>
       <button class="cd-btn" id="cd-open-drive">📁 Drive 预览</button>
     `;
     document.body.appendChild(bar);
@@ -312,7 +179,106 @@ app.registerExtension({
       if (e.target === backdrop) closeDrawer();
     });
 
-    // 1. Dynamic Quick Control Drawer (syncs live with WHATEVER ComfyUI graph is open)
+    // Live top-bar Colab GPU/VRAM ticker (polls every 5s)
+    const refreshTopBarStats = async () => {
+      try {
+        const res = await fetch("/cloud_studio/resources");
+        const st = await res.json();
+        const el = bar.querySelector("#cd-live-stat");
+        if (st.gpu?.available) {
+          el.textContent = `${st.gpu.name.replace("NVIDIA ", "")} · VRAM ${st.gpu.vramUsedGb}/${st.gpu.vramTotalGb}GB (${st.gpu.utilPercent}%)`;
+        } else {
+          el.textContent = `RAM ${st.ram?.usedGb || 0}/${st.ram?.totalGb || 0}GB`;
+        }
+      } catch {
+        // ignore
+      }
+    };
+    refreshTopBarStats();
+    setInterval(refreshTopBarStats, 5000);
+
+    // 1. Colab Resource Monitor & Runtime Control Drawer
+    const renderResourcePanel = async () => {
+      const box = drawer.querySelector("#cd-res-body");
+      if (!box) return;
+      try {
+        const res = await fetch("/cloud_studio/resources");
+        const st = await res.json();
+        box.innerHTML = `
+          <div class="cd-card">
+            <div class="cd-row">
+              <span style="font-size:13px;font-weight:700;">🎮 GPU 显存与算力</span>
+              <span class="cd-badge">${st.gpu.available ? `${st.gpu.name} · ${st.gpu.tempC}°C` : "无 GPU"}</span>
+            </div>
+            <div class="cd-row" style="font-size:11px;color:#cbd5e1;margin-top:8px;">
+              <span>VRAM: ${st.gpu.vramUsedGb} / ${st.gpu.vramTotalGb} GB (${st.gpu.vramPercent}%)</span>
+              <span>GPU 利用率: ${st.gpu.utilPercent}%</span>
+            </div>
+            <div class="cd-bar-track"><div class="cd-bar-fill" style="width:${st.gpu.vramPercent}%"></div></div>
+          </div>
+
+          <div class="cd-card">
+            <div class="cd-row">
+              <span style="font-size:13px;font-weight:700;">🧠 系统内存 (Colab RAM)</span>
+              <span class="cd-badge">${st.ram.usedGb} / ${st.ram.totalGb} GB (${st.ram.percent}%)</span>
+            </div>
+            <div class="cd-bar-track"><div class="cd-bar-fill" style="width:${st.ram.percent}%"></div></div>
+          </div>
+
+          <div class="cd-card">
+            <div class="cd-row">
+              <span style="font-size:13px;font-weight:700;">💾 存储空间分配</span>
+              <span class="cd-badge">${st.ggufSupport ? "GGUF 模组已就绪" : "标准 ComfyUI"}</span>
+            </div>
+            <div style="font-size:11px;color:#cbd5e1;margin-top:8px;">
+              Colab 本地盘 (${st.localDisk.path}): 已用 ${st.localDisk.usedGb} GB / 剩余 <b>${st.localDisk.freeGb} GB</b>
+            </div>
+            <div class="cd-bar-track"><div class="cd-bar-fill" style="width:${st.localDisk.percent}%"></div></div>
+            <div style="font-size:11px;color:#cbd5e1;margin-top:10px;">
+              ${
+                st.driveMounted && st.driveDisk
+                  ? `Google Drive (${st.driveRoot}): 剩余 <b>${st.driveDisk.freeGb} GB</b> / 总计 ${st.driveDisk.totalGb} GB`
+                  : "⚠️ Google Drive 尚未挂载"
+              }
+            </div>
+          </div>
+        `;
+      } catch {
+        box.innerHTML = `<div class="cd-card">无法获取资源数据</div>`;
+      }
+    };
+
+    const openResourcesDrawer = () => {
+      backdrop.style.display = "flex";
+      drawer.innerHTML = `
+        <div class="cd-row" style="margin-bottom:14px;">
+          <div>
+            <div style="font-size:16px;font-weight:700;">📊 Colab 资源监控与分配控制</div>
+            <div style="font-size:11px;color:#94a3b8;">实时查看 GPU/VRAM/RAM/Drive 使用情况，一键卸载显存或中断任务</div>
+          </div>
+          <button class="cd-btn" id="cd-close">关闭</button>
+        </div>
+        <div class="cd-row" style="margin-bottom:12px;">
+          <button class="cd-btn cd-btn-primary" id="cd-free-vram" style="flex:1;padding:8px;">🧹 释放全部显存 (Unload)</button>
+          <button class="cd-btn cd-btn-danger" id="cd-interrupt" style="padding:8px 14px;">⏹ 中断当前任务</button>
+        </div>
+        <div id="cd-res-body"></div>
+      `;
+      drawer.querySelector("#cd-close").onclick = closeDrawer;
+      drawer.querySelector("#cd-free-vram").onclick = async () => {
+        await fetch("/cloud_studio/vram/free", { method: "POST" });
+        await renderResourcePanel();
+        await refreshTopBarStats();
+      };
+      drawer.querySelector("#cd-interrupt").onclick = async () => {
+        await fetch("/interrupt", { method: "POST" });
+        await renderResourcePanel();
+      };
+      renderResourcePanel();
+      pollTimer = setInterval(renderResourcePanel, 3000);
+    };
+
+    // 2. Dynamic Quick Control Drawer (works with ANY model / GGUF / I2I graph on canvas)
     const openQuickStudio = () => {
       backdrop.style.display = "flex";
       const { prompts, models, sampler } = findEditableControls();
@@ -325,47 +291,43 @@ app.registerExtension({
       drawer.innerHTML = `
         <div class="cd-row" style="margin-bottom:14px;">
           <div>
-            <div style="font-size:16px;font-weight:700;">✨ 极简控制抽屉（同步当前画布）</div>
-            <div style="font-size:11px;color:#94a3b8;">自动识别画布里的提示词、权重与采样器，直接调用原版 Queue Prompt</div>
+            <div style="font-size:16px;font-weight:700;">✨ 极简控制（动态适配当前画布）</div>
+            <div style="font-size:11px;color:#94a3b8;">自动兼容标准模型与第三方蒸馏 GGUF 节点 (UnetLoaderGGUF)</div>
           </div>
           <button class="cd-btn" id="cd-close">关闭</button>
         </div>
         <div class="cd-card">
           ${
             models[0]
-              ? `<label class="cd-label">当前画布权重 (${models[0].node.type})</label>
+              ? `<label class="cd-label">当前画布权重节点 (${models[0].node.type})</label>
                  <select id="cd-q-model" class="cd-select">
                    ${(modelOptions.length ? modelOptions : [firstModel])
-                     .map(
-                       (opt) =>
-                         `<option value="${opt}" ${opt === firstModel ? "selected" : ""}>${opt}</option>`
-                     )
+                     .map((opt) => `<option value="${opt}" ${opt === firstModel ? "selected" : ""}>${opt}</option>`)
                      .join("")}
                  </select>`
-              : `<div style="font-size:11px;color:#94a3b8;">当前画布未检测到权重加载节点（可在「⚡ 模板」一键加载 MiniMax H3）。</div>`
+              : `<div style="font-size:11px;color:#94a3b8;">在原版画布拖入任意模型加载节点（UNETLoader / UnetLoaderGGUF / CheckpointLoader）即可自动同步。</div>`
           }
           <label class="cd-label">正向提示词</label>
-          <textarea id="cd-q-prompt" rows="5" class="cd-textarea" placeholder="输入画面运动与音效描述...">${firstPrompt}</textarea>
+          <textarea id="cd-q-prompt" rows="5" class="cd-textarea">${firstPrompt}</textarea>
           <div class="cd-row" style="margin-top:8px;">
             <div style="flex:1;">
-              <label class="cd-label">采样步数 (Steps)</label>
+              <label class="cd-label">Steps</label>
               <input id="cd-q-steps" type="number" class="cd-input" value="${stepsWidget?.value ?? 20}" min="1" max="80" />
             </div>
             <div style="flex:1;">
-              <label class="cd-label">种子 (Seed)</label>
+              <label class="cd-label">Seed</label>
               <input id="cd-q-seed" type="number" class="cd-input" value="${seedWidget?.value ?? Math.floor(Math.random() * 999999)}" />
             </div>
           </div>
           <button class="cd-btn cd-btn-primary" id="cd-q-run" style="width:100%;margin-top:14px;padding:10px;">
-            🚀 写入画布并立即执行 (Queue Prompt)
+            🚀 写入画布并执行 (Queue Prompt)
           </button>
         </div>
         <label class="cd-card" style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
           <input id="cd-auto-sync" type="checkbox" ${autoSyncDrive ? "checked" : ""} />
-          每次 ComfyUI 渲染完成后自动备份输出到 Google Drive
+          每次渲染完成后自动归档到 Google Drive
         </label>
       `;
-
       drawer.querySelector("#cd-close").onclick = closeDrawer;
       drawer.querySelector("#cd-auto-sync").onchange = (e) => {
         autoSyncDrive = e.target.checked;
@@ -382,79 +344,80 @@ app.registerExtension({
       };
     };
 
-    // 2. Native ComfyUI Template Loader (loads directly onto real ComfyUI canvas)
-    const openTemplates = () => {
-      backdrop.style.display = "flex";
-      drawer.innerHTML = `
-        <div class="cd-row" style="margin-bottom:14px;">
-          <div>
-            <div style="font-size:16px;font-weight:700;">⚡ 一键加载 ComfyUI 原生工作流模板</div>
-            <div style="font-size:11px;color:#94a3b8;">直接加载到当前 ComfyUI 画布，加载后可自由增删节点、接 LoRA / ControlNet</div>
-          </div>
-          <button class="cd-btn" id="cd-close">关闭</button>
-        </div>
-        ${Object.entries(NATIVE_TEMPLATES)
-          .map(
-            ([key, tpl]) => `
-            <div class="cd-card cd-row">
-              <div>
-                <div style="font-size:13px;font-weight:700;">${tpl.label}</div>
-                <div style="font-size:11px;color:#94a3b8;margin-top:4px;">${tpl.desc}</div>
-              </div>
-              <button class="cd-btn cd-btn-primary" data-tpl="${key}">加载到画布</button>
-            </div>
-          `
-          )
-          .join("")}
-      `;
-      drawer.querySelector("#cd-close").onclick = closeDrawer;
-      drawer.querySelectorAll("[data-tpl]").forEach((btn) => {
-        btn.onclick = async () => {
-          const tpl = NATIVE_TEMPLATES[btn.getAttribute("data-tpl")];
-          if (tpl?.graph) {
-            await app.loadGraphData(structuredClone(tpl.graph));
-            closeDrawer();
-          }
-        };
-      });
-    };
-
-    // 3. Weight Downloader Drawer
-    const renderDownloadTasks = async () => {
-      const box = drawer.querySelector("#cd-dl-list");
-      if (!box) return;
+    // 3. Universal Weight & GGUF Module (zero hardcoded lock-in)
+    const renderWeightManagerLists = async () => {
+      const dlBox = drawer.querySelector("#cd-dl-list");
+      const instBox = drawer.querySelector("#cd-installed-list");
+      if (!dlBox || !instBox) return;
       try {
-        const res = await fetch("/cloud_studio/downloads");
-        const data = await res.json();
-        if (!data.tasks?.length) {
-          box.innerHTML = `<div style="font-size:11px;color:#64748b;">暂无下载任务</div>`;
-          return;
-        }
-        box.innerHTML = data.tasks
-          .map(
-            (t) => `
-            <div class="cd-card" style="padding:10px;margin-bottom:8px;">
-              <div class="cd-row">
-                <span style="font-size:12px;font-weight:600;">${t.filename}</span>
-                <span class="cd-badge">${t.status} · ${t.progress}%</span>
-              </div>
-              <div style="font-size:10px;color:#94a3b8;margin-top:4px;word-break:break-all;">${t.message}</div>
-            </div>
-          `
-          )
-          .join("");
+        const [dlRes, scanRes] = await Promise.all([
+          fetch("/cloud_studio/downloads"),
+          fetch("/cloud_studio/models/scan"),
+        ]);
+        const dlData = await dlRes.json();
+        const scanData = await scanRes.json();
+
+        dlBox.innerHTML = dlData.tasks?.length
+          ? dlData.tasks
+              .map(
+                (t) => `
+                <div class="cd-card" style="padding:10px;margin-bottom:8px;">
+                  <div class="cd-row">
+                    <span style="font-size:12px;font-weight:600;">${t.filename}</span>
+                    <span class="cd-badge">${t.status} · ${t.progress}%</span>
+                  </div>
+                  <div style="font-size:10px;color:#94a3b8;margin-top:4px;word-break:break-all;">${t.message}</div>
+                </div>
+              `
+              )
+              .join("")
+          : `<div style="font-size:11px;color:#64748b;">暂无进行中的下载任务</div>`;
+
+        instBox.innerHTML = scanData.models?.length
+          ? scanData.models
+              .map(
+                (m) => `
+                <div class="cd-card cd-row" style="padding:10px;margin-bottom:8px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:12px;font-weight:600;word-break:break-all;">${m.name}</div>
+                    <div style="font-size:10px;color:#94a3b8;font-family:monospace;">
+                      [${m.format}] ${m.location === "gdrive" ? "Google Drive" : "Colab SSD"} · models/${m.folder} · ${m.sizeGb} GB
+                    </div>
+                  </div>
+                  <button class="cd-btn cd-btn-danger" data-del-loc="${m.location}" data-del-rel="${m.relPath}">删除</button>
+                </div>
+              `
+              )
+              .join("")
+          : `<div style="font-size:11px;color:#64748b;">未扫描到已下载权重，请在上方粘贴任意 GGUF / safetensors 直链下载。</div>`;
+
+        instBox.querySelectorAll("[data-del-rel]").forEach((btn) => {
+          btn.onclick = async () => {
+            await fetch("/cloud_studio/models/delete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                location: btn.getAttribute("data-del-loc"),
+                relPath: btn.getAttribute("data-del-rel"),
+              }),
+            });
+            await renderWeightManagerLists();
+            app.refreshComboInNodes?.();
+          };
+        });
       } catch {
         // ignore
       }
     };
 
-    const startWeightDownload = async (url, filename, folder, saveToDrive) => {
+    const startDownload = async (url, filename, folder, saveToDrive, hfToken) => {
+      if (!url.trim()) return;
       await fetch("/cloud_studio/download_weight", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, filename, folder, saveToDrive }),
+        body: JSON.stringify({ url, filename, folder, saveToDrive, hfToken }),
       });
-      await renderDownloadTasks();
+      await renderWeightManagerLists();
     };
 
     const openWeightDownloader = () => {
@@ -462,93 +425,98 @@ app.registerExtension({
       drawer.innerHTML = `
         <div class="cd-row" style="margin-bottom:14px;">
           <div>
-            <div style="font-size:16px;font-weight:700;">⬇️ 自定义权重下载器</div>
-            <div style="font-size:11px;color:#94a3b8;">aria2c 高速下载到 Google Drive 或 ComfyUI models 目录</div>
+            <div style="font-size:16px;font-weight:700;">⬇️ 通用权重与第三方 GGUF 模组</div>
+            <div style="font-size:11px;color:#94a3b8;">不锁死任何模型：支持任意 .gguf / .safetensors / .ckpt / LoRA 直链下载与管理</div>
           </div>
           <button class="cd-btn" id="cd-close">关闭</button>
         </div>
         <div class="cd-card">
-          <label class="cd-label">权重直链 URL (Hugging Face / Civitai)</label>
-          <input id="cd-dl-url" class="cd-input" placeholder="https://huggingface.co/.../resolve/main/model.safetensors" />
+          <label class="cd-label">任意权重下载 URL (Hugging Face / Civitai / 第三方蒸馏 GGUF)</label>
+          <input id="cd-dl-url" class="cd-input" placeholder="https://huggingface.co/.../resolve/main/xxx-Q4_K_M.gguf" />
           <div class="cd-row">
             <div style="flex:1;">
-              <label class="cd-label">保存文件名</label>
-              <input id="cd-dl-name" class="cd-input" placeholder="留空自动识别" />
+              <label class="cd-label">保存文件名（留空自动识别）</label>
+              <input id="cd-dl-name" class="cd-input" placeholder="自动识别 .gguf / .safetensors" />
             </div>
             <div style="flex:1;">
-              <label class="cd-label">目标目录</label>
+              <label class="cd-label">目标 ComfyUI 目录</label>
               <select id="cd-dl-folder" class="cd-select">
+                <option value="unet">unet (GGUF 推荐)</option>
                 <option value="diffusion_models">diffusion_models</option>
                 <option value="checkpoints">checkpoints</option>
-                <option value="text_encoders">text_encoders</option>
+                <option value="text_encoders">text_encoders (GGUF/FP8 CLIP)</option>
                 <option value="vae">vae</option>
                 <option value="loras">loras</option>
                 <option value="controlnet">controlnet</option>
+                <option value="upscale_models">upscale_models</option>
               </select>
             </div>
           </div>
+          <label class="cd-label">Hugging Face Token（可选，仅私有/受限仓库需要）</label>
+          <input id="cd-dl-token" type="password" class="cd-input" placeholder="hf_...（公开权重留空）" />
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:10px;color:#cbd5e1;">
-            <input id="cd-dl-drive" type="checkbox" checked /> 保存到 Google Drive (持久化不丢失)
+            <input id="cd-dl-drive" type="checkbox" checked /> 保存到 Google Drive（重启 Colab 不丢失）
           </label>
           <div class="cd-row" style="margin-top:12px;">
-            <button class="cd-btn cd-btn-primary" id="cd-dl-go" style="flex:1;padding:8px;">开始后台下载</button>
-            <button class="cd-btn" id="cd-refresh-nodes">刷新节点权重列表</button>
+            <button class="cd-btn cd-btn-primary" id="cd-dl-go" style="flex:1;padding:8px;">开始下载</button>
+            <button class="cd-btn" id="cd-refresh-nodes">刷新节点列表</button>
+          </div>
+          <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;">
+            ${OPTIONAL_EXAMPLES.map(
+              (ex, i) =>
+                `<button class="cd-btn" style="font-size:10px;padding:3px 8px;" data-ex="${i}">填入示例: ${ex.label}</button>`
+            ).join("")}
           </div>
         </div>
-        <div style="font-size:12px;font-weight:600;margin:12px 0 8px;">一键下载常用预设权重</div>
-        ${WEIGHT_PRESETS.map(
-          (p, idx) => `
-          <div class="cd-card cd-row" style="padding:10px;">
-            <div style="min-width:0;">
-              <div style="font-size:12px;font-weight:600;">${p.name}</div>
-              <div style="font-size:10px;color:#94a3b8;font-family:monospace;">models/${p.folder}/${p.filename} · ${p.size}</div>
-            </div>
-            <button class="cd-btn" data-preset="${idx}">下载</button>
-          </div>
-        `
-        ).join("")}
-        <div style="font-size:12px;font-weight:600;margin:12px 0 8px;">下载进度</div>
+
+        <div style="font-size:12px;font-weight:600;margin:10px 0 6px;">下载任务队列</div>
         <div id="cd-dl-list"></div>
+
+        <div style="font-size:12px;font-weight:600;margin:14px 0 6px;">已扫描到的全部权重（Google Drive + Colab SSD）</div>
+        <div id="cd-installed-list"></div>
       `;
 
       drawer.querySelector("#cd-close").onclick = closeDrawer;
       drawer.querySelector("#cd-refresh-nodes").onclick = () => app.refreshComboInNodes?.();
-      drawer.querySelector("#cd-dl-go").onclick = () => {
-        startWeightDownload(
-          drawer.querySelector("#cd-dl-url").value,
-          drawer.querySelector("#cd-dl-name").value,
-          drawer.querySelector("#cd-dl-folder").value,
-          drawer.querySelector("#cd-dl-drive").checked
-        );
-      };
-      drawer.querySelectorAll("[data-preset]").forEach((btn) => {
+
+      // Auto-select unet folder when user pastes a .gguf URL
+      drawer.querySelector("#cd-dl-url").addEventListener("input", (e) => {
+        if (String(e.target.value).toLowerCase().includes(".gguf")) {
+          drawer.querySelector("#cd-dl-folder").value = "unet";
+        }
+      });
+
+      drawer.querySelectorAll("[data-ex]").forEach((btn) => {
         btn.onclick = () => {
-          const p = WEIGHT_PRESETS[Number(btn.getAttribute("data-preset"))];
-          startWeightDownload(p.url, p.filename, p.folder, drawer.querySelector("#cd-dl-drive").checked);
+          const ex = OPTIONAL_EXAMPLES[Number(btn.getAttribute("data-ex"))];
+          drawer.querySelector("#cd-dl-url").value = ex.url;
+          drawer.querySelector("#cd-dl-name").value = ex.filename;
+          drawer.querySelector("#cd-dl-folder").value = ex.folder;
         };
       });
 
-      renderDownloadTasks();
-      pollTimer = setInterval(renderDownloadTasks, 2500);
+      drawer.querySelector("#cd-dl-go").onclick = () => {
+        startDownload(
+          drawer.querySelector("#cd-dl-url").value,
+          drawer.querySelector("#cd-dl-name").value,
+          drawer.querySelector("#cd-dl-folder").value,
+          drawer.querySelector("#cd-dl-drive").checked,
+          drawer.querySelector("#cd-dl-token").value
+        );
+      };
+
+      renderWeightManagerLists();
+      pollTimer = setInterval(renderWeightManagerLists, 2500);
     };
 
     // 4. Google Drive Gallery & Video Preview Drawer
     const loadDriveGallery = async () => {
-      const statusEl = drawer.querySelector("#cd-drive-status");
       const listEl = drawer.querySelector("#cd-drive-list");
       try {
-        const [stRes, filesRes] = await Promise.all([
-          fetch("/cloud_studio/status"),
-          fetch("/cloud_studio/drive/files?subdir=outputs"),
-        ]);
-        const st = await stRes.json();
-        const fl = await filesRes.json();
-        statusEl.innerHTML = st.driveMounted
-          ? `✅ Google Drive 已挂载 (${st.driveRoot}) · 可用空间 ${st.diskFreeGb} GB`
-          : `⚠️ 尚未检测到 Google Drive 挂载`;
-
+        const res = await fetch("/cloud_studio/drive/files?subdir=outputs");
+        const fl = await res.json();
         if (!fl.files?.length) {
-          listEl.innerHTML = `<div class="cd-card" style="font-size:12px;color:#94a3b8;">Google Drive outputs 目录暂无成品，点击上方「同步输出到 Drive」即可归档预览。</div>`;
+          listEl.innerHTML = `<div class="cd-card" style="font-size:12px;color:#94a3b8;">Google Drive outputs 目录暂无成品，点击上方同步按钮即可归档预览。</div>`;
           return;
         }
         listEl.innerHTML = fl.files
@@ -572,7 +540,7 @@ app.registerExtension({
           )
           .join("");
       } catch {
-        statusEl.textContent = "加载 Google Drive 状态失败";
+        listEl.innerHTML = `<div class="cd-card">加载 Google Drive 目录失败</div>`;
       }
     };
 
@@ -582,14 +550,12 @@ app.registerExtension({
         <div class="cd-row" style="margin-bottom:14px;">
           <div>
             <div style="font-size:16px;font-weight:700;">📁 Google Drive 成品画廊与视频预览</div>
-            <div id="cd-drive-status" style="font-size:11px;color:#94a3b8;">正在检查 Google Drive...</div>
+            <div style="font-size:11px;color:#94a3b8;">直接播放 Google Drive 中的输出视频与图片</div>
           </div>
           <button class="cd-btn" id="cd-close">关闭</button>
         </div>
         <div class="cd-row" style="margin-bottom:12px;">
-          <button class="cd-btn cd-btn-primary" id="cd-sync-btn" style="flex:1;padding:8px;">
-            🔄 同步 ComfyUI 最新输出到 Google Drive
-          </button>
+          <button class="cd-btn cd-btn-primary" id="cd-sync-btn" style="flex:1;padding:8px;">🔄 同步最新输出到 Google Drive</button>
           <button class="cd-btn" id="cd-reload-drive">刷新</button>
         </div>
         <div id="cd-drive-list"></div>
@@ -603,8 +569,8 @@ app.registerExtension({
       loadDriveGallery();
     };
 
+    bar.querySelector("#cd-live-stat").onclick = openResourcesDrawer;
     bar.querySelector("#cd-open-quick").onclick = openQuickStudio;
-    bar.querySelector("#cd-open-templates").onclick = openTemplates;
     bar.querySelector("#cd-open-weights").onclick = openWeightDownloader;
     bar.querySelector("#cd-open-drive").onclick = openDriveGallery;
   },

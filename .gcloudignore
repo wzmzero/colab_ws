@@ -2,5 +2,9 @@
 .gitignore
 .env
 .env.*
-docs_nnx/
+/docs_nnx/
+/src/
+/dist/
 *.log
+__pycache__/
+*.pyc

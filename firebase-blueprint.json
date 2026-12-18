@@ -1,0 +1,97 @@
+{
+  "entities": {
+    "Workflow": {
+      "title": "Imported ComfyUI Workflow",
+      "description": "A standard ComfyUI API workflow JSON saved by the user",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "modelId": { "type": "string", "maxLength": 80 },
+        "taskCategory": { "type": "string", "maxLength": 32 },
+        "runtimeBackend": { "type": "string", "maxLength": 32 },
+        "mode": { "type": "string", "maxLength": 48 },
+        "quantization": { "type": "string", "maxLength": 48 },
+        "driveFolder": { "type": "string", "maxLength": 200 },
+        "nodesJson": { "type": "string", "maxLength": 60000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "mode", "quantization", "driveFolder", "nodesJson", "createdAt", "updatedAt"]
+    },
+    "GenerationJob": {
+      "title": "ComfyUI / Weight Download Job",
+      "description": "A queued ComfyUI prompt execution or model weight download job dispatched to the Colab ComfyUI bridge",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "jobType": { "type": "string", "maxLength": 32 },
+        "modelId": { "type": "string", "maxLength": 80 },
+        "taskCategory": { "type": "string", "maxLength": 32 },
+        "runtimeBackend": { "type": "string", "maxLength": 32 },
+        "prompt": { "type": "string", "maxLength": 2500 },
+        "mode": { "type": "string", "maxLength": 48 },
+        "resolution": { "type": "string", "maxLength": 32 },
+        "aspectRatio": { "type": "string", "maxLength": 16 },
+        "durationSec": { "type": "number" },
+        "quantization": { "type": "string", "maxLength": 48 },
+        "driveFolder": { "type": "string", "maxLength": 200 },
+        "referenceUri": { "type": "string", "maxLength": 500 },
+        "checkpointUri": { "type": "string", "maxLength": 500 },
+        "targetModelFolder": { "type": "string", "maxLength": 64 },
+        "saveToDrive": { "type": "boolean" },
+        "workflowName": { "type": "string", "maxLength": 120 },
+        "workflowGraphJson": { "type": "string", "maxLength": 60000 },
+        "status": { "type": "string", "maxLength": 32 },
+        "progress": { "type": "number" },
+        "statusMessage": { "type": "string", "maxLength": 300 },
+        "workerName": { "type": "string", "maxLength": 120 },
+        "outputDrivePath": { "type": "string", "maxLength": 300 },
+        "resultText": { "type": "string", "maxLength": 6000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "prompt", "mode", "resolution", "aspectRatio", "durationSec", "quantization", "driveFolder", "status", "progress", "createdAt", "updatedAt"]
+    },
+    "ColabWorker": {
+      "title": "Colab ComfyUI Bridge Worker",
+      "description": "A connected Colab headless ComfyUI backend reporting GPU status and installed weights",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "gpuType": { "type": "string", "maxLength": 64 },
+        "vramGb": { "type": "number" },
+        "driveMounted": { "type": "boolean" },
+        "drivePath": { "type": "string", "maxLength": 200 },
+        "comfyConnected": { "type": "boolean" },
+        "installedModelsJson": { "type": "string", "maxLength": 15000 },
+        "status": { "type": "string", "maxLength": 32 },
+        "lastHeartbeat": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "gpuType", "vramGb", "driveMounted", "drivePath", "status", "lastHeartbeat", "createdAt"]
+    },
+    "CloudAsset": {
+      "title": "Cloud Weight or Media Asset",
+      "description": "A registered Google Drive or Hugging Face model weight, LoRA, or reference asset",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "assetType": { "type": "string", "maxLength": 32 },
+        "source": { "type": "string", "maxLength": 32 },
+        "uri": { "type": "string", "maxLength": 400 },
+        "sizeLabel": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "assetType", "source", "uri", "sizeLabel", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/workflows/{workflowId}": { "schema": "Workflow", "description": "User-owned imported ComfyUI workflows" },
+    "/jobs/{jobId}": { "schema": "GenerationJob", "description": "User-owned ComfyUI execution and weight download jobs" },
+    "/workers/{workerId}": { "schema": "ColabWorker", "description": "User-owned Colab ComfyUI bridge workers" },
+    "/assets/{assetId}": { "schema": "CloudAsset", "description": "User-owned Google Drive and HF weights/assets" }
+  }
+}

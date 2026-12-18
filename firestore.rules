@@ -1,0 +1,141 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection workflows/{workflowId}: ownerId (immutable <= 128), name (<= 120), modelId (optional <= 80), taskCategory (optional enum), runtimeBackend (optional enum), mode (<= 48), quantization (<= 48), driveFolder (<= 200), nodesJson (<= 60000), createdAt (immutable <= 64), updatedAt (<= 64)
+// - Collection jobs/{jobId}: ownerId (immutable <= 128), jobType (optional enum: comfyui_prompt|download_weight), modelId (optional <= 80), taskCategory (optional enum), runtimeBackend (optional enum), prompt (<= 2500), mode (<= 48), resolution (<= 32), aspectRatio (<= 16), durationSec (0..15), quantization (<= 48), driveFolder (<= 200), referenceUri (optional <= 500), checkpointUri (optional <= 500), targetModelFolder (optional <= 64), saveToDrive (optional bool), workflowName (optional <= 120), workflowGraphJson (optional <= 60000), status (enum; create must be queued), progress (0..100; create must be 0), statusMessage (optional <= 300), workerName (optional <= 120; create empty), outputDrivePath (optional <= 300; create empty), resultText (optional <= 6000; create empty), previewMediaUrl (optional <= 500; create empty), previewMediaType (optional enum; create empty), createdAt (<= 64), updatedAt (<= 64)
+// - Collection workers/{workerId}: server-managed Colab ComfyUI bridge workers via Firebase Admin SDK
+// - Collection assets/{assetId}: ownerId (immutable <= 128), name (<= 140), assetType (enum), source (enum: gdrive|huggingface), uri (<= 400), sizeLabel (<= 32), createdAt (immutable <= 64)
+//
+// Access Matrix:
+// - workflows: get/list/delete: owner; create: owner + isValidWorkflow; update: owner + immutable ownerId/createdAt + isValidWorkflow
+// - jobs: get/list/delete: owner; create: owner (status == 'queued', progress == 0, empty server-owned result/preview fields) + isValidJob; update: denied on client (server-only via Admin SDK)
+// - workers: get/list: owner; write: denied on client (server-only via Admin SDK)
+// - assets: get/list/delete: owner; create: owner + isValidAsset; update: owner + immutable ownerId/createdAt + isValidAsset
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isIncomingOwner() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in ['video_gen', 'image_gen', 'video_understand', 'pipeline'];
+    }
+
+    function isValidBackend(b) {
+      return b is string && b in ['comfyui', 'vlm', 'diffusers'];
+    }
+
+    function isValidWorkflow(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'mode', 'quantization', 'driveFolder', 'nodesJson', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'modelId', 'taskCategory', 'runtimeBackend', 'mode', 'quantization', 'driveFolder', 'nodesJson', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && (!('modelId' in data) || (data.modelId is string && data.modelId.size() <= 80))
+        && (!('taskCategory' in data) || isValidCategory(data.taskCategory))
+        && (!('runtimeBackend' in data) || isValidBackend(data.runtimeBackend))
+        && data.mode is string && data.mode.size() > 0 && data.mode.size() <= 48
+        && data.quantization is string && data.quantization.size() > 0 && data.quantization.size() <= 48
+        && data.driveFolder is string && data.driveFolder.size() > 0 && data.driveFolder.size() <= 200
+        && data.nodesJson is string && data.nodesJson.size() > 0 && data.nodesJson.size() <= 60000
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidJob(data) {
+      return data.keys().hasAll(['ownerId', 'prompt', 'mode', 'resolution', 'aspectRatio', 'durationSec', 'quantization', 'driveFolder', 'status', 'progress', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'jobType', 'modelId', 'taskCategory', 'runtimeBackend', 'prompt', 'mode', 'resolution', 'aspectRatio', 'durationSec', 'quantization', 'driveFolder', 'referenceUri', 'checkpointUri', 'targetModelFolder', 'saveToDrive', 'workflowName', 'workflowGraphJson', 'status', 'progress', 'statusMessage', 'workerName', 'outputDrivePath', 'resultText', 'previewMediaUrl', 'previewMediaType', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && (!('jobType' in data) || (data.jobType is string && data.jobType in ['comfyui_prompt', 'download_weight']))
+        && (!('modelId' in data) || (data.modelId is string && data.modelId.size() <= 80))
+        && (!('taskCategory' in data) || isValidCategory(data.taskCategory))
+        && (!('runtimeBackend' in data) || isValidBackend(data.runtimeBackend))
+        && data.prompt is string && data.prompt.size() > 0 && data.prompt.size() <= 2500
+        && data.mode is string && data.mode.size() > 0 && data.mode.size() <= 48
+        && data.resolution is string && data.resolution.size() > 0 && data.resolution.size() <= 32
+        && data.aspectRatio is string && data.aspectRatio.size() > 0 && data.aspectRatio.size() <= 16
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 15
+        && data.quantization is string && data.quantization.size() > 0 && data.quantization.size() <= 48
+        && data.driveFolder is string && data.driveFolder.size() > 0 && data.driveFolder.size() <= 200
+        && (!('referenceUri' in data) || (data.referenceUri is string && data.referenceUri.size() <= 500))
+        && (!('checkpointUri' in data) || (data.checkpointUri is string && data.checkpointUri.size() <= 500))
+        && (!('targetModelFolder' in data) || (data.targetModelFolder is string && data.targetModelFolder.size() <= 64))
+        && (!('saveToDrive' in data) || data.saveToDrive is bool)
+        && (!('workflowName' in data) || (data.workflowName is string && data.workflowName.size() <= 120))
+        && (!('workflowGraphJson' in data) || (data.workflowGraphJson is string && data.workflowGraphJson.size() <= 60000))
+        && data.status is string && data.status in ['queued', 'running', 'completed', 'failed']
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && (!('statusMessage' in data) || (data.statusMessage is string && data.statusMessage.size() <= 300))
+        && (!('workerName' in data) || (data.workerName is string && data.workerName.size() <= 120))
+        && (!('outputDrivePath' in data) || (data.outputDrivePath is string && data.outputDrivePath.size() <= 300))
+        && (!('resultText' in data) || (data.resultText is string && data.resultText.size() <= 6000))
+        && (!('previewMediaUrl' in data) || (data.previewMediaUrl is string && data.previewMediaUrl.size() <= 500))
+        && (!('previewMediaType' in data) || (data.previewMediaType is string && data.previewMediaType in ['video', 'image', '']))
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAsset(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'assetType', 'source', 'uri', 'sizeLabel', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'assetType', 'source', 'uri', 'sizeLabel', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 140
+        && data.assetType is string && data.assetType in ['checkpoint', 'vlm_model', 'lora', 'ref_image', 'ref_video', 'ref_audio', 'output']
+        && data.source is string && data.source in ['gdrive', 'huggingface']
+        && data.uri is string && data.uri.size() > 0 && data.uri.size() <= 400
+        && data.sizeLabel is string && data.sizeLabel.size() > 0 && data.sizeLabel.size() <= 32
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
+    }
+
+    match /workflows/{workflowId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isIncomingOwner() && isValidWorkflow(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidWorkflow(request.resource.data);
+    }
+
+    match /jobs/{jobId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isIncomingOwner()
+        && request.resource.data.status == 'queued'
+        && request.resource.data.progress == 0
+        && (!('workerName' in request.resource.data) || request.resource.data.workerName == '')
+        && (!('outputDrivePath' in request.resource.data) || request.resource.data.outputDrivePath == '')
+        && (!('resultText' in request.resource.data) || request.resource.data.resultText == '')
+        && (!('previewMediaUrl' in request.resource.data) || request.resource.data.previewMediaUrl == '')
+        && (!('previewMediaType' in request.resource.data) || request.resource.data.previewMediaType == '')
+        && isValidJob(request.resource.data);
+      allow update: if false;
+    }
+
+    match /workers/{workerId} {
+      allow get, list: if isDocOwner();
+      allow write: if false;
+    }
+
+    match /assets/{assetId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isIncomingOwner() && isValidAsset(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidAsset(request.resource.data);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

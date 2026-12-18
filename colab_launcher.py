@@ -197,6 +197,15 @@ def start(
     env = os.environ.copy()
     env["CLOUD_STUDIO_DRIVE_ROOT"] = drive_root
     env["COMFYUI_ROOT"] = comfy_dir
+    if os.path.isdir(drive_root):
+        hf_home = os.path.join(drive_root, "hf_cache")
+        llama_cache = os.path.join(drive_root, "llama_cache")
+        os.makedirs(os.path.join(hf_home, "hub"), exist_ok=True)
+        os.makedirs(llama_cache, exist_ok=True)
+        env["HF_HOME"] = hf_home
+        env["HUGGINGFACE_HUB_CACHE"] = os.path.join(hf_home, "hub")
+        env["LLAMA_CACHE"] = llama_cache
+        env["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
 
     comfy_log = "/tmp/comfyui_server.log"
     comfy_proc = subprocess.Popen(

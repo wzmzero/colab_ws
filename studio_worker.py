@@ -587,7 +587,13 @@ def _run_generation_sync(prompt: str, model_id: str, media_type: str, width: int
         low = model_id.lower()
         if is_video:
             if "ltx" in low and hasattr(diffusers, "LTXPipeline"):
-                pipe = diffusers.LTXPipeline.from_pretrained(model_id, torch_dtype=dtype)
+                try:
+                    import sentencepiece  # noqa: F401
+                except ImportError:
+                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "sentencepiece", "protobuf"], check=True)
+                from transformers import T5Tokenizer
+                tok = T5Tokenizer.from_pretrained(model_id, subfolder="tokenizer", legacy=False)
+                pipe = diffusers.LTXPipeline.from_pretrained(model_id, tokenizer=tok, torch_dtype=dtype)
             elif "wan" in low and hasattr(diffusers, "WanPipeline"):
                 pipe = diffusers.WanPipeline.from_pretrained(model_id, torch_dtype=dtype)
             elif hasattr(diffusers, "DiffusionPipeline"):

@@ -830,7 +830,25 @@ def create_app():
     return app
 
 
-def start_tunnel_and_pair():
+def _pick_free_port(preferred: int = WORKER_PORT) -> int:
+    import socket
+    for port in [preferred, preferred + 1, preferred + 2, preferred + 3, 0]:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(("127.0.0.1", port))
+            chosen = s.getsockname()[1]
+            s.close()
+            return chosen
+        except OSError:
+            s.close()
+    return preferred
+
+
+def start_tunnel_and_pair(port: int = WORKER_PORT):
+    # Clean up any previous cloudflared tunnel from an earlier cell run
+    subprocess.run(["pkill", "-f", "cloudflared"], check=False)
+    time.sleep(0.5)
+
     if not os.path.exists("/usr/local/bin/cloudflared"):
         subprocess.run(
             ["curl", "-sL", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "-o", "/usr/local/bin/cloudflared"],
@@ -839,7 +857,7 @@ def start_tunnel_and_pair():
         os.chmod("/usr/local/bin/cloudflared", 0o755)
     log_path = "/tmp/studio_cf.log"
     subprocess.Popen(
-        ["cloudflared", "tunnel", "--protocol", "http2", "--url", f"http://127.0.0.1:{WORKER_PORT}"],
+        ["cloudflared", "tunnel", "--protocol", "http2", "--url", f"http://127.0.0.1:{port}"],
         stdout=open(log_path, "w"),
         stderr=subprocess.STDOUT,
     )
@@ -854,7 +872,9 @@ def start_tunnel_and_pair():
     if not public_url:
         print("❌ 隧道创建失败", flush=True)
         return None
-    print(f"🌐 后端隧道已就绪: {public_url}", flush=True)
+    print(f"🌐 后端隧道已就绪 (Port {port}): {public_url}", flush=True)
+
+    stop_hb = threading.Event()
 
     def _pair_once():
         try:
@@ -868,7 +888,7 @@ def start_tunnel_and_pair():
                 "backendUrl": public_url,
                 "gpuName": gpu["name"],
                 "vramTotalGb": gpu["vramTotalGb"],
-                "driveMounted": os.path.isdir(WEIGHTS_ROOT),
+                "driveMounted": os.path.isdir(DRIVE_ROOT),
             }).encode("utf-8")
             req = urllib.request.Request(
                 f"{CLOUD_URL.rstrip('/')}/api/cloud/colab/register",
@@ -889,31 +909,65 @@ def start_tunnel_and_pair():
         print(f"ℹ️ 自动配对跳过（可在网页端手动填写上方隧道地址）: {info}", flush=True)
 
     def _hb():
-        while True:
-            time.sleep(45)
+        while not stop_hb.wait(45):
             _pair_once()
 
     threading.Thread(target=_hb, daemon=True).start()
-    return public_url
+    return public_url, stop_hb
 
 
 def start_in_colab():
     ensure_weights_only_drive()
-    start_tunnel_and_pair()
+
+    # Stop previous in-kernel server if re-run in the same Colab session
+    prev_cleanup = getattr(sys, "_ai_studio_cleanup", None)
+    if callable(prev_cleanup):
+        try:
+            prev_cleanup()
+            time.sleep(0.5)
+        except Exception:
+            pass
+
+    port = _pick_free_port(WORKER_PORT)
+    started_evt = threading.Event()
+    server_holder = {}
+
     def _serve():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         app = create_app()
         runner = web.AppRunner(app)
         loop.run_until_complete(runner.setup())
-        site = web.TCPSite(runner, "127.0.0.1", WORKER_PORT)
+        site = web.TCPSite(runner, "127.0.0.1", port, reuse_address=True)
         loop.run_until_complete(site.start())
-        print(f"🚀 AI Cloud Studio L4 GPU 后端已启动 (Port {WORKER_PORT} · 仅权重存 Google Drive)", flush=True)
-        loop.run_forever()
+        server_holder["loop"] = loop
+        server_holder["runner"] = runner
+        started_evt.set()
+        print(f"🚀 AI Cloud Studio L4 GPU 后端已启动 (Port {port} · 权重存 Colab 高速 SSD)", flush=True)
+        try:
+            loop.run_forever()
+        finally:
+            loop.run_until_complete(runner.cleanup())
+            loop.close()
+
     threading.Thread(target=_serve, daemon=True).start()
+    started_evt.wait(timeout=10)
+
+    res = start_tunnel_and_pair(port)
+    stop_hb = res[1] if isinstance(res, tuple) else None
+
+    def _cleanup():
+        if stop_hb:
+            stop_hb.set()
+        lp = server_holder.get("loop")
+        if lp and lp.is_running():
+            lp.call_soon_threadsafe(lp.stop)
+
+    sys._ai_studio_cleanup = _cleanup
 
 
 if __name__ == "__main__":
     ensure_weights_only_drive()
-    start_tunnel_and_pair()
-    web.run_app(create_app(), host="127.0.0.1", port=WORKER_PORT)
+    port = _pick_free_port(WORKER_PORT)
+    start_tunnel_and_pair(port)
+    web.run_app(create_app(), host="127.0.0.1", port=port)

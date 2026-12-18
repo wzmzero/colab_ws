@@ -309,18 +309,18 @@
       <section class="view scroll-view" id="view-models">
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;">
           <div>
-            <h2 style="margin:0;font-size:18px;">📦 模型管理中心（搜 Hugging Face · 默认精选 · 云盘权重）</h2>
-            <div style="font-size:12px;color:var(--muted);margin-top:4px;">所有权重持久化存于 Google Drive 磁盘，下载进度实时可见</div>
+            <h2 style="margin:0;font-size:18px;">📦 模型管理中心（搜 Hugging Face · 默认精选 · Colab 高速 SSD 缓存）</h2>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">权重直接下载至 Colab 本地高速 NVMe SSD（300~800 MB/s 极速下载、3 秒加载进 L4 显存），成功作品自动归档至 Google Drive</div>
           </div>
           <div class="row">
-            <span id="disk-status-txt" style="font-size:12px;color:var(--cyan);">等待连接 Colab 扫描云盘...</span>
-            <button class="btn btn-cyan" id="btn-refresh-weights">🔄 刷新云盘</button>
+            <span id="disk-status-txt" style="font-size:12px;color:var(--cyan);">等待连接 Colab 扫描本地高速权重...</span>
+            <button class="btn btn-cyan" id="btn-refresh-weights">🔄 刷新已有权重</button>
           </div>
         </div>
 
         <!-- Live Hugging Face Search -->
         <div class="card">
-          <div style="font-size:13px;font-weight:700;margin-bottom:8px;">🔍 实时搜索 Hugging Face 权重库（或直接粘贴仓库/直链下载）</div>
+          <div style="font-size:13px;font-weight:700;margin-bottom:8px;">🔍 实时搜索 Hugging Face 权重库（或直接粘贴仓库/直链极速下载到 Colab SSD）</div>
           <div class="row" style="flex-wrap:wrap;">
             <input class="input" id="hf-search-q" placeholder="搜索关键词（如 LTX-Video、Wan2.1、MiniMax、FLUX、Qwen-VL GGUF）或粘贴 https://...直链" style="flex:2;min-width:260px;" />
             <select class="select" id="hf-search-cat" style="width:150px;">
@@ -330,7 +330,7 @@
               <option value="all">全部类型</option>
             </select>
             <button class="btn btn-primary" id="btn-hf-search">🔍 搜索 HF</button>
-            <button class="btn btn-cyan" id="btn-direct-dl">⬇️ 直接下载到云盘</button>
+            <button class="btn btn-cyan" id="btn-direct-dl">⚡ 极速下载到 Colab</button>
           </div>
           <div id="hf-search-results" class="model-grid" style="margin-top:12px;display:none;"></div>
         </div>

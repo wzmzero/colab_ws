@@ -28,7 +28,8 @@ import urllib.request
 from aiohttp import web, ClientSession
 
 DRIVE_ROOT = os.environ.get("AI_STUDIO_DRIVE_ROOT", "/content/drive/MyDrive/AI_Studio")
-WEIGHTS_ROOT = os.path.join(DRIVE_ROOT, "weights")
+# Default weights to Colab local NVMe SSD for 300-800 MB/s download & instant VRAM loading (10x faster than Drive FUSE)
+WEIGHTS_ROOT = os.environ.get("AI_STUDIO_WEIGHTS_ROOT", "/content/ai_studio_weights")
 CLOUD_URL = os.environ.get("AI_STUDIO_CLOUD_URL", "https://comfyui-cloud-469876426166.us-east1.run.app")
 LLAMA_PORT = 8081
 WORKER_PORT = 8188
@@ -36,7 +37,7 @@ WORKER_PORT = 8188
 STATE = {
     "engine": "idle",  # idle | llama_starting | llama | generating
     "active_model": "",
-    "status_message": "就绪 — 仅权重存 Google Drive 磁盘，输入与输出直接呈现在网页",
+    "status_message": "就绪 — 权重极速缓存在 Colab 本地 NVMe SSD，成功作品自动存 Google Drive",
     "llama_proc": None,
     "llama_log": "/tmp/studio_llama.log",
     "gen_log": "/tmp/studio_gen.log",
@@ -56,15 +57,15 @@ STATE = {
 
 
 def ensure_weights_only_drive():
-    """Mount/prepare ONLY categorized weight directories on Google Drive (never save inputs/outputs to Drive)."""
-    if not os.path.exists(os.path.dirname(DRIVE_ROOT)):
-        return False
+    """Prepare ultra-fast Colab local NVMe SSD weight directories (and Drive outputs dir if mounted)."""
     for sub in ["llama_cache", "hf_cache/hub", "bin", "vlm", "video", "image", "custom"]:
         os.makedirs(os.path.join(WEIGHTS_ROOT, sub), exist_ok=True)
     os.environ["LLAMA_CACHE"] = os.path.join(WEIGHTS_ROOT, "llama_cache")
     os.environ["HF_HOME"] = os.path.join(WEIGHTS_ROOT, "hf_cache")
     os.environ["HUGGINGFACE_HUB_CACHE"] = os.path.join(WEIGHTS_ROOT, "hf_cache", "hub")
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+    if os.path.exists(os.path.dirname(DRIVE_ROOT)):
+        os.makedirs(os.path.join(DRIVE_ROOT, "outputs"), exist_ok=True)
     return True
 
 

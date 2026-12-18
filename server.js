@@ -1,5 +1,6 @@
 import compression from 'compression';
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -9,6 +10,74 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const FRONTEND_DIR = path.join(__dirname, 'comfyui_frontend');
+const FIREBASE_CONFIG = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8')
+);
+const REGISTRY_FILE = '/tmp/colab_registry.json';
+const colabRegistry = new Map();
+try {
+  if (fs.existsSync(REGISTRY_FILE)) {
+    const saved = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
+    for (const [k, v] of Object.entries(saved)) colabRegistry.set(k, v);
+  }
+} catch {
+  // ignore corrupted temp registry
+}
+
+function saveColabRegistry() {
+  try {
+    fs.writeFileSync(REGISTRY_FILE, JSON.stringify(Object.fromEntries(colabRegistry)), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+async function verifyFirebaseIdToken(idToken) {
+  if (!idToken || !FIREBASE_CONFIG?.apiKey) return null;
+  try {
+    const r = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_CONFIG.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!r.ok) return null;
+    const data = await r.json();
+    const u = data?.users?.[0];
+    if (!u?.email) return null;
+    return {
+      uid: u.localId,
+      email: String(u.email).toLowerCase(),
+      displayName: u.displayName || u.email,
+      photoUrl: u.photoUrl || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyGoogleAccessToken(accessToken) {
+  if (!accessToken) return null;
+  try {
+    const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const data = await r.json();
+    if (!data?.email) return null;
+    return {
+      email: String(data.email).toLowerCase(),
+      name: data.name || data.email,
+      picture: data.picture || '',
+    };
+  } catch {
+    return null;
+  }
+}
 
 const app = express();
 app.use(compression());
@@ -266,6 +335,71 @@ app.get(['/user.css', '/api/user.css'], (_req, res) => {
 });
 
 // Cloud gateway control endpoints
+app.get('/api/cloud/firebase-config', (_req, res) => {
+  res.json({
+    apiKey: FIREBASE_CONFIG.apiKey,
+    authDomain: FIREBASE_CONFIG.authDomain,
+    projectId: FIREBASE_CONFIG.projectId,
+    storageBucket: FIREBASE_CONFIG.storageBucket,
+    messagingSenderId: FIREBASE_CONFIG.messagingSenderId,
+    appId: FIREBASE_CONFIG.appId,
+  });
+});
+
+app.post('/api/cloud/colab/register', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const accessToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const user = await verifyGoogleAccessToken(accessToken);
+  if (!user) {
+    return res.status(401).json({ error: 'Google OAuth 验证失败，请先在 Colab 完成 google.colab.auth.authenticate_user()' });
+  }
+  const backendUrl = String(req.body?.backendUrl || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(backendUrl)) {
+    return res.status(400).json({ error: '无效的 backendUrl' });
+  }
+  const record = {
+    backendUrl,
+    gpuName: String(req.body?.gpuName || 'Colab GPU'),
+    vramTotalGb: Number(req.body?.vramTotalGb || 0),
+    driveMounted: Boolean(req.body?.driveMounted),
+    updatedAt: Date.now(),
+  };
+  colabRegistry.set(user.email, record);
+  saveColabRegistry();
+  return res.json({ ok: true, email: user.email, worker: record });
+});
+
+app.get('/api/cloud/colab/discover', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const user = await verifyFirebaseIdToken(idToken);
+  if (!user) {
+    return res.status(401).json({ error: '请先使用 Google 账号登录' });
+  }
+  const record = colabRegistry.get(user.email) || null;
+  const isFresh = record && Date.now() - record.updatedAt < 5 * 60 * 1000;
+  const worker = isFresh ? record : null;
+  const currentBackendUrl = getBackendUrl(req);
+  let autoConnected = false;
+
+  if (worker && req.query.autoconnect === '1' && currentBackendUrl !== worker.backendUrl) {
+    res.setHeader(
+      'Set-Cookie',
+      `colab_backend_url=${encodeURIComponent(worker.backendUrl)}; Path=/; Max-Age=604800; SameSite=Lax`
+    );
+    autoConnected = true;
+  }
+
+  return res.json({
+    ok: true,
+    email: user.email,
+    displayName: user.displayName,
+    worker,
+    currentBackendUrl: autoConnected ? worker.backendUrl : currentBackendUrl,
+    autoConnected,
+  });
+});
+
 app.get('/api/cloud/backend', (req, res) => {
   res.json({ backendUrl: getBackendUrl(req) });
 });
@@ -316,7 +450,7 @@ async function proxyToColab(req, res, targetPath) {
 
 // Always inject our non-invasive ComfyUI Cloud Gateway extension into /extensions
 app.get(['/extensions', '/api/extensions'], async (req, res) => {
-  const baseExts = ['/extensions/comfyui_cloud/cloud_gateway.js'];
+  const baseExts = ['/extensions/comfyui_cloud/cloud_gateway.js?v=3'];
   const backend = getBackendUrl(req);
   if (backend) {
     try {

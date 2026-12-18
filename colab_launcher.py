@@ -229,11 +229,13 @@ def start(
             # Running outside Colab kernel (e.g. CLI subprocess) — fall back to HTTP/2 tunnel
             use_tunnel = True
 
-    # 2. Optional public HTTP/2 Cloudflare tunnel (for cross-device access)
+    # 2. Optional public HTTP/2 Cloudflare tunnel (for cross-device access & Cloud Run auto-pairing)
+    public_url = None
     if use_tunnel:
         cf_proc, public_url = start_cloudflare_tunnel(port)
         if public_url:
-            print(f"🌐 Cloudflare HTTP/2 公网备用地址: {public_url}", flush=True)
+            print(f"🌐 Cloudflare HTTP/2 公网地址: {public_url}", flush=True)
+            _start_cloud_pairing_heartbeat(public_url, drive_root)
 
     if block:
         def _shutdown(_sig, _frame):
@@ -251,6 +253,86 @@ def start(
         comfy_proc.wait()
 
     return comfy_proc
+
+
+def _detect_gpu_brief():
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=5,
+        ).strip()
+        if out:
+            parts = [p.strip() for p in out.splitlines()[0].split(",")]
+            return parts[0], round(float(parts[1]) / 1024.0, 1)
+    except Exception:
+        pass
+    return "Colab GPU", 0.0
+
+
+def _start_cloud_pairing_heartbeat(
+    public_url: str,
+    drive_root: str,
+    cloud_url: str = "https://comfyui-cloud-469876426166.us-east1.run.app",
+):
+    """Automatically register this Colab worker to ComfyUI Cloud using Colab's Google OAuth session."""
+    import threading
+
+    def _register_once():
+        try:
+            import google.auth
+            from google.auth.transport.requests import Request as GoogleAuthRequest
+            import urllib.request
+            import json
+
+            creds, _ = google.auth.default(
+                scopes=[
+                    "https://www.googleapis.com/auth/userinfo.email",
+                    "https://www.googleapis.com/auth/userinfo.profile",
+                ]
+            )
+            creds.refresh(GoogleAuthRequest())
+            if not creds.token:
+                return False, "No Google OAuth token"
+
+            gpu_name, vram_gb = _detect_gpu_brief()
+            payload = json.dumps(
+                {
+                    "backendUrl": public_url,
+                    "gpuName": gpu_name,
+                    "vramTotalGb": vram_gb,
+                    "driveMounted": os.path.isdir(drive_root),
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"{cloud_url.rstrip('/')}/api/cloud/colab/register",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {creds.token}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                return True, body.get("email", "")
+        except Exception as exc:
+            return False, str(exc)
+
+    ok, info = _register_once()
+    if ok:
+        print(f"✅ 已通过 Google 账号 ({info}) 自动配对到 ComfyUI Cloud！", flush=True)
+        print(f"👉 直接打开网页即可自动直连（免复制隧道地址）: {cloud_url}", flush=True)
+    else:
+        print(f"[comfyui-cloud] 未启用自动配对（可手动复制上方隧道地址）: {info}", flush=True)
+
+    def _loop():
+        while True:
+            time.sleep(45)
+            _register_once()
+
+    t = threading.Thread(target=_loop, daemon=True)
+    t.start()
 
 
 def main():
